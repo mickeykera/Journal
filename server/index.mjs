@@ -1,0 +1,880 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { db, UPLOADS_DIR } from "./db.mjs";
+import {
+  createSession,
+  getSessionFromRequest,
+  hashSecret,
+  listUserDevices,
+  serializeUser,
+  verifySecret,
+} from "./auth.mjs";
+
+const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST || "0.0.0.0";
+const DIST_DIR = path.resolve(process.cwd(), "dist");
+
+// Map of userId -> Set<{ res, token }>
+const sseClients = new Map();
+
+function broadcastToUser(userId, eventName, payload, excludeToken = null) {
+  const clients = sseClients.get(userId);
+  if (!clients) return;
+  const data = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of clients) {
+    if (excludeToken && client.token === excludeToken) continue;
+    try {
+      client.res.write(data);
+    } catch {
+      clients.delete(client);
+    }
+  }
+}
+
+function getCorsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin) return {};
+  return {
+    "Access-Control-Allow-Origin": origin,
+    Vary: "Origin",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  };
+}
+
+function sendJson(req, res, status, data, extraHeaders = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...getCorsHeaders(req),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error("Request payload is too large."), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(Object.assign(new Error("Invalid JSON request body."), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function setSessionCookie(token, maxAgeSec = 60 * 60 * 24 * 60) {
+  return `journal_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
+}
+
+function clearSessionCookie() {
+  return `journal_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+function serializeEntry(row) {
+  let feelings = [];
+  let contexts = [];
+  try {
+    feelings = JSON.parse(row.feelings_json || "[]");
+  } catch {
+    feelings = [];
+  }
+  try {
+    contexts = JSON.parse(row.contexts_json || "[]");
+  } catch {
+    contexts = [];
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    body: row.body,
+    entryDate: row.entry_date,
+    moodValence: row.mood_valence,
+    moodKind: row.mood_kind,
+    feelings,
+    contexts,
+    promptId: row.prompt_id,
+    promptText: row.prompt_text,
+    locationLabel: row.location_label,
+    isBookmarked: Boolean(row.is_bookmarked),
+    isPinned: Boolean(row.is_pinned),
+    wordCount: row.word_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function serializeAttachment(row) {
+  let waveform = null;
+  try {
+    waveform = row.waveform_json ? JSON.parse(row.waveform_json) : null;
+  } catch {
+    waveform = null;
+  }
+  return {
+    id: row.id,
+    entryId: row.entry_id,
+    kind: row.kind,
+    mimeType: row.mime_type,
+    fileName: row.file_name,
+    sizeBytes: row.size_bytes,
+    durationSec: row.duration_sec,
+    caption: row.caption,
+    waveform,
+    url: `/api/attachments/${row.id}`,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function countWords(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+function seedStarterEntriesForUser(userId) {
+  const now = Date.now();
+  const day = 86_400_000;
+  const starters = [
+    {
+      id: crypto.randomUUID(),
+      title: "Checking in with myself tonight",
+      body: "Everything felt a little noisy earlier today, so I sat quietly for ten minutes before writing this down. Naming that I was mostly feeling stretched thin—not actually failing—already took half the pressure off.\n\nSmall win: stepping outside for fresh air instead of scrolling through messages.",
+      entryDate: now - 1000 * 60 * 90,
+      moodValence: 0.28,
+      moodKind: "moment",
+      feelings: ["Relieved", "Reflective", "Calm"],
+      contexts: ["Self-Care", "Work"],
+      promptId: "unpack-weight",
+      promptText: "What feels heaviest right now, and what part of it can wait until tomorrow?",
+      locationLabel: "Home",
+      isBookmarked: 1,
+      isPinned: 0,
+    },
+    {
+      id: crypto.randomUUID(),
+      title: "Morning coffee without rushing",
+      body: "Woke up twenty minutes earlier than usual and noticed how much softer the morning feels when I'm not immediately chasing the clock. Hoping to carry that steadiness into the afternoon.",
+      entryDate: now - day - 1000 * 60 * 60 * 3,
+      moodValence: 0.72,
+      moodKind: "daily",
+      feelings: ["Grateful", "Peaceful", "Hopeful"],
+      contexts: ["Morning", "Rest"],
+      promptId: "small-joy",
+      promptText: "Describe one quiet moment from today you want to remember.",
+      locationLabel: "Kitchen Table",
+      isBookmarked: 0,
+      isPinned: 0,
+    },
+  ];
+
+  const stmt = db.prepare(`
+    INSERT INTO entries (
+      id, user_id, title, body, entry_date, mood_valence, mood_kind,
+      feelings_json, contexts_json, prompt_id, prompt_text, location_label,
+      is_bookmarked, is_pinned, word_count, created_at, updated_at, deleted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+  `);
+
+  for (const item of starters) {
+    stmt.run(
+      item.id,
+      userId,
+      item.title,
+      item.body,
+      item.entryDate,
+      item.moodValence,
+      item.moodKind,
+      JSON.stringify(item.feelings),
+      JSON.stringify(item.contexts),
+      item.promptId,
+      item.promptText,
+      item.locationLabel,
+      item.isBookmarked,
+      item.isPinned,
+      countWords(`${item.title} ${item.body}`),
+      item.entryDate,
+      now
+    );
+  }
+}
+
+const MIME_BY_EXT = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+};
+
+function serveStatic(req, res, pathname) {
+  if (!fs.existsSync(DIST_DIR)) {
+    sendJson(req, res, 404, { error: "Frontend build not found. Run Vite dev server or npm run build." });
+    return;
+  }
+  const safePath = path.normalize(pathname).replace(/^(\.\.[/\\])+/, "");
+  let filePath = path.join(DIST_DIR, safePath === "/" ? "index.html" : safePath);
+  if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(DIST_DIR, "index.html");
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = MIME_BY_EXT[ext] || "application/octet-stream";
+  res.writeHead(200, { "Content-Type": mime });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const pathname = urlObj.pathname;
+  const method = req.method || "GET";
+
+  if (method === "OPTIONS") {
+    res.writeHead(204, {
+      ...getCorsHeaders(req),
+      "Access-Control-Max-Age": "86400",
+    });
+    res.end();
+    return;
+  }
+
+  try {
+    if (pathname === "/api/health" && method === "GET") {
+      sendJson(req, res, 200, { ok: true, db: "sqlite", time: Date.now() });
+      return;
+    }
+
+    // AUTH: Register
+    if (pathname === "/api/auth/register" && method === "POST") {
+      const body = await readJsonBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const password = String(body.password || "");
+      const displayName = String(body.displayName || "").trim() || email.split("@")[0] || "Journaler";
+      const deviceName = String(body.deviceName || "Browser").trim();
+      const seedStarter = body.seedStarterEntries !== false;
+
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        sendJson(req, res, 400, { error: "Enter a valid email address so your entries can sync across devices." });
+        return;
+      }
+      if (password.length < 6) {
+        sendJson(req, res, 400, { error: "Choose a password with at least 6 characters." });
+        return;
+      }
+
+      const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(email);
+      if (existing) {
+        sendJson(req, res, 409, { error: "An account with this email already exists. Sign in instead." });
+        return;
+      }
+
+      const userId = crypto.randomUUID();
+      const now = Date.now();
+      const passwordHash = hashSecret(password);
+
+      db.prepare(
+        `INSERT INTO users (id, email, display_name, password_hash, auto_lock_minutes, theme_preference, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 5, 'system', ?, ?)`
+      ).run(userId, email, displayName.slice(0, 60), passwordHash, now, now);
+
+      if (seedStarter) {
+        seedStarterEntriesForUser(userId);
+      }
+
+      const { token } = createSession(userId, deviceName);
+      const userRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+
+      sendJson(
+        req,
+        res,
+        201,
+        {
+          token,
+          user: serializeUser(userRow),
+          devices: listUserDevices(userId, token),
+        },
+        { "Set-Cookie": setSessionCookie(token) }
+      );
+      return;
+    }
+
+    // AUTH: Login
+    if (pathname === "/api/auth/login" && method === "POST") {
+      const body = await readJsonBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const password = String(body.password || "");
+      const deviceName = String(body.deviceName || "Browser").trim();
+
+      if (!email || !password) {
+        sendJson(req, res, 400, { error: "Enter both your email and password to sign in." });
+        return;
+      }
+
+      const userRow = db.prepare(`SELECT * FROM users WHERE email = ?`).get(email);
+      if (!userRow || !verifySecret(password, userRow.password_hash)) {
+        sendJson(req, res, 401, { error: "Email or password didn’t match. Check your details and try again." });
+        return;
+      }
+
+      const { token } = createSession(userRow.id, deviceName);
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          token,
+          user: serializeUser(userRow),
+          devices: listUserDevices(userRow.id, token),
+        },
+        { "Set-Cookie": setSessionCookie(token) }
+      );
+      return;
+    }
+
+    // AUTH: Logout
+    if (pathname === "/api/auth/logout" && method === "POST") {
+      const session = getSessionFromRequest(req, urlObj);
+      if (session) {
+        db.prepare(`DELETE FROM sessions WHERE token = ?`).run(session.token);
+      }
+      sendJson(req, res, 200, { ok: true }, { "Set-Cookie": clearSessionCookie() });
+      return;
+    }
+
+    // Require session for all remaining /api/* routes
+    if (pathname.startsWith("/api/")) {
+      const session = getSessionFromRequest(req, urlObj);
+      if (!session) {
+        sendJson(req, res, 401, { error: "Sign in to access synced journal entries." });
+        return;
+      }
+
+      // AUTH: Me
+      if (pathname === "/api/auth/me" && method === "GET") {
+        sendJson(req, res, 200, {
+          user: session.user,
+          devices: listUserDevices(session.user.id, session.token),
+        });
+        return;
+      }
+
+      // ACCOUNT: Update preferences & passcode lock
+      if (pathname === "/api/account/preferences" && method === "PATCH") {
+        const body = await readJsonBody(req);
+        const currentRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(session.user.id);
+        if (!currentRow) {
+          sendJson(req, res, 404, { error: "Account not found." });
+          return;
+        }
+
+        const displayName =
+          typeof body.displayName === "string" && body.displayName.trim()
+            ? body.displayName.trim().slice(0, 60)
+            : currentRow.display_name;
+        const themePreference = ["system", "light", "dark"].includes(body.themePreference)
+          ? body.themePreference
+          : currentRow.theme_preference;
+        const autoLockMinutes =
+          typeof body.autoLockMinutes === "number" && [0, 1, 5, 15].includes(body.autoLockMinutes)
+            ? body.autoLockMinutes
+            : currentRow.auto_lock_minutes;
+
+        let nextPasscodeHash = currentRow.passcode_hash;
+        if (body.removePasscode === true) {
+          if (currentRow.passcode_hash && !verifySecret(String(body.currentPasscode || ""), currentRow.passcode_hash)) {
+            sendJson(req, res, 403, { error: "Enter your current 4-digit passcode to turn off privacy lock." });
+            return;
+          }
+          nextPasscodeHash = null;
+        } else if (typeof body.passcode === "string" && body.passcode.length > 0) {
+          if (!/^\d{4}$/.test(body.passcode)) {
+            sendJson(req, res, 400, { error: "Choose a 4-digit numeric passcode." });
+            return;
+          }
+          if (currentRow.passcode_hash && !verifySecret(String(body.currentPasscode || ""), currentRow.passcode_hash)) {
+            sendJson(req, res, 403, { error: "Enter your current 4-digit passcode before setting a new one." });
+            return;
+          }
+          nextPasscodeHash = hashSecret(body.passcode);
+        }
+
+        const now = Date.now();
+        db.prepare(
+          `UPDATE users
+           SET display_name = ?, theme_preference = ?, auto_lock_minutes = ?, passcode_hash = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(displayName, themePreference, autoLockMinutes, nextPasscodeHash, now, session.user.id);
+
+        const updatedRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(session.user.id);
+        const userPayload = serializeUser(updatedRow);
+        broadcastToUser(session.user.id, "sync", { reason: "preferences", serverTime: now }, session.token);
+        sendJson(req, res, 200, { user: userPayload });
+        return;
+      }
+
+      // ACCOUNT: Verify passcode
+      if (pathname === "/api/account/verify-passcode" && method === "POST") {
+        const body = await readJsonBody(req);
+        const passcode = String(body.passcode || "");
+        const row = db.prepare(`SELECT passcode_hash FROM users WHERE id = ?`).get(session.user.id);
+        if (!row?.passcode_hash) {
+          sendJson(req, res, 200, { valid: true });
+          return;
+        }
+        const valid = verifySecret(passcode, row.passcode_hash);
+        if (!valid) {
+          sendJson(req, res, 403, { valid: false, error: "Incorrect passcode. Try again." });
+          return;
+        }
+        sendJson(req, res, 200, { valid: true });
+        return;
+      }
+
+      // ACCOUNT: Revoke a device session by token prefix
+      if (pathname.startsWith("/api/account/sessions/") && method === "DELETE") {
+        const prefix = pathname.slice("/api/account/sessions/".length).trim();
+        if (!prefix || prefix.length < 6) {
+          sendJson(req, res, 400, { error: "Invalid device identifier." });
+          return;
+        }
+        db.prepare(`DELETE FROM sessions WHERE user_id = ? AND token LIKE ? AND token != ?`).run(
+          session.user.id,
+          `${prefix}%`,
+          session.token
+        );
+        sendJson(req, res, 200, { devices: listUserDevices(session.user.id, session.token) });
+        return;
+      }
+
+      // SYNC: SSE stream for live cross-device updates
+      if (pathname === "/api/sync/stream" && method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          ...getCorsHeaders(req),
+        });
+        res.write(`event: connected\ndata: ${JSON.stringify({ serverTime: Date.now() })}\n\n`);
+
+        let clients = sseClients.get(session.user.id);
+        if (!clients) {
+          clients = new Set();
+          sseClients.set(session.user.id, clients);
+        }
+        const client = { res, token: session.token };
+        clients.add(client);
+
+        const keepAlive = setInterval(() => {
+          try {
+            res.write(`: ping\n\n`);
+          } catch {
+            clearInterval(keepAlive);
+          }
+        }, 25_000);
+
+        req.on("close", () => {
+          clearInterval(keepAlive);
+          clients.delete(client);
+          if (clients.size === 0) {
+            sseClients.delete(session.user.id);
+          }
+        });
+        return;
+      }
+
+      // SYNC: Delta pull
+      if (pathname === "/api/sync" && method === "GET") {
+        const since = Number(urlObj.searchParams.get("since") || 0);
+        const safeSince = Number.isFinite(since) && since > 0 ? since : 0;
+        const serverTime = Date.now();
+
+        const entryRows = db
+          .prepare(`SELECT * FROM entries WHERE user_id = ? AND updated_at > ? ORDER BY entry_date DESC`)
+          .all(session.user.id, safeSince);
+
+        const attachmentRows = db
+          .prepare(`SELECT * FROM attachments WHERE user_id = ? AND updated_at > ? ORDER BY created_at ASC`)
+          .all(session.user.id, safeSince);
+
+        sendJson(req, res, 200, {
+          serverTime,
+          user: session.user,
+          entries: entryRows.map(serializeEntry),
+          attachments: attachmentRows.map(serializeAttachment),
+        });
+        return;
+      }
+
+      // SYNC: Push entry mutations (LWW)
+      if (pathname === "/api/sync/push" && method === "POST") {
+        const body = await readJsonBody(req, 4 * 1024 * 1024);
+        const incomingEntries = Array.isArray(body.entries) ? body.entries : [];
+        const serverTime = Date.now();
+        const acceptedIds = [];
+
+        const getExisting = db.prepare(`SELECT id, updated_at FROM entries WHERE id = ? AND user_id = ?`);
+        const checkOwnerConflict = db.prepare(`SELECT user_id FROM entries WHERE id = ?`);
+        const upsertStmt = db.prepare(`
+          INSERT INTO entries (
+            id, user_id, title, body, entry_date, mood_valence, mood_kind,
+            feelings_json, contexts_json, prompt_id, prompt_text, location_label,
+            is_bookmarked, is_pinned, word_count, created_at, updated_at, deleted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            body = excluded.body,
+            entry_date = excluded.entry_date,
+            mood_valence = excluded.mood_valence,
+            mood_kind = excluded.mood_kind,
+            feelings_json = excluded.feelings_json,
+            contexts_json = excluded.contexts_json,
+            prompt_id = excluded.prompt_id,
+            prompt_text = excluded.prompt_text,
+            location_label = excluded.location_label,
+            is_bookmarked = excluded.is_bookmarked,
+            is_pinned = excluded.is_pinned,
+            word_count = excluded.word_count,
+            updated_at = excluded.updated_at,
+            deleted_at = excluded.deleted_at
+          WHERE entries.user_id = excluded.user_id
+        `);
+
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          for (const raw of incomingEntries) {
+            if (!raw || typeof raw.id !== "string" || raw.id.length < 8) continue;
+            const ownerRow = checkOwnerConflict.get(raw.id);
+            if (ownerRow && ownerRow.user_id !== session.user.id) continue;
+
+            const existing = getExisting.get(raw.id, session.user.id);
+            const incomingUpdatedAt = Number(raw.updatedAt) || serverTime;
+            if (existing && existing.updated_at > incomingUpdatedAt) {
+              continue; // Server already holds a newer revision
+            }
+
+            const title = String(raw.title || "").slice(0, 300);
+            const entryBody = String(raw.body || "").slice(0, 100_000);
+            const entryDate = Number(raw.entryDate) || serverTime;
+            const moodValence =
+              raw.moodValence === null || raw.moodValence === undefined
+                ? null
+                : Math.max(-1, Math.min(1, Number(raw.moodValence)));
+            const moodKind = raw.moodKind === "moment" || raw.moodKind === "daily" ? raw.moodKind : null;
+            const feelings = Array.isArray(raw.feelings) ? raw.feelings.slice(0, 12).map(String) : [];
+            const contexts = Array.isArray(raw.contexts) ? raw.contexts.slice(0, 12).map(String) : [];
+            const promptId = raw.promptId ? String(raw.promptId).slice(0, 80) : null;
+            const promptText = raw.promptText ? String(raw.promptText).slice(0, 400) : null;
+            const locationLabel = String(raw.locationLabel || "").slice(0, 120);
+            const isBookmarked = raw.isBookmarked ? 1 : 0;
+            const isPinned = raw.isPinned ? 1 : 0;
+            const wordCount = countWords(`${title} ${entryBody}`);
+            const createdAt = Number(raw.createdAt) || entryDate;
+            const deletedAt = raw.deletedAt ? Number(raw.deletedAt) : null;
+
+            upsertStmt.run(
+              raw.id,
+              session.user.id,
+              title,
+              entryBody,
+              entryDate,
+              moodValence,
+              moodKind,
+              JSON.stringify(feelings),
+              JSON.stringify(contexts),
+              promptId,
+              promptText,
+              locationLabel,
+              isBookmarked,
+              isPinned,
+              wordCount,
+              createdAt,
+              Math.max(incomingUpdatedAt, serverTime),
+              deletedAt
+            );
+            acceptedIds.push(raw.id);
+          }
+          db.exec("COMMIT");
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+
+        if (acceptedIds.length > 0) {
+          broadcastToUser(
+            session.user.id,
+            "sync",
+            { reason: "entries", serverTime, count: acceptedIds.length },
+            session.token
+          );
+        }
+
+        const updatedRows = db
+          .prepare(`SELECT * FROM entries WHERE user_id = ? AND updated_at >= ?`)
+          .all(session.user.id, serverTime - 1000);
+
+        sendJson(req, res, 200, {
+          serverTime,
+          acceptedIds,
+          entries: updatedRows.map(serializeEntry),
+        });
+        return;
+      }
+
+      // ATTACHMENTS: Upload photo or audio memo
+      if (pathname === "/api/attachments" && method === "POST") {
+        const body = await readJsonBody(req, 20 * 1024 * 1024);
+        const id = String(body.id || crypto.randomUUID());
+        const entryId = String(body.entryId || "");
+        const kind = body.kind === "audio" ? "audio" : body.kind === "photo" ? "photo" : null;
+        const mimeType = String(body.mimeType || "").toLowerCase();
+        const fileName = String(body.fileName || "attachment").slice(0, 160);
+        const durationSec = typeof body.durationSec === "number" ? body.durationSec : null;
+        const caption = String(body.caption || "").slice(0, 300);
+        const waveform = Array.isArray(body.waveform) ? body.waveform.slice(0, 80).map(Number) : null;
+        const dataBase64 = String(body.dataBase64 || "");
+
+        if (!entryId || !kind || !dataBase64) {
+          sendJson(req, res, 400, { error: "Attachment upload is missing required file data." });
+          return;
+        }
+        if (kind === "photo" && !mimeType.startsWith("image/")) {
+          sendJson(req, res, 400, { error: "Only image files can be attached as photos." });
+          return;
+        }
+        if (kind === "audio" && !mimeType.startsWith("audio/") && !mimeType.startsWith("video/webm")) {
+          sendJson(req, res, 400, { error: "Unsupported voice memo audio format." });
+          return;
+        }
+
+        const entryOwner = db.prepare(`SELECT id FROM entries WHERE id = ? AND user_id = ?`).get(entryId, session.user.id);
+        if (!entryOwner) {
+          sendJson(req, res, 404, { error: "Save or create the entry before attaching files." });
+          return;
+        }
+
+        const buffer = Buffer.from(dataBase64, "base64");
+        if (buffer.length === 0 || buffer.length > 15 * 1024 * 1024) {
+          sendJson(req, res, 400, { error: "Attachment must be between 1 byte and 15 MB." });
+          return;
+        }
+
+        const userDir = path.join(UPLOADS_DIR, session.user.id);
+        fs.mkdirSync(userDir, { recursive: true });
+        const ext = mimeType.includes("png")
+          ? ".png"
+          : mimeType.includes("webp")
+            ? ".webp"
+            : mimeType.includes("mp4") || mimeType.includes("m4a")
+              ? ".m4a"
+              : mimeType.includes("ogg")
+                ? ".ogg"
+                : mimeType.includes("wav")
+                  ? ".wav"
+                  : kind === "audio"
+                    ? ".webm"
+                    : ".jpg";
+
+        const fileKey = `${id}${ext}`;
+        const storagePath = path.join(userDir, fileKey);
+        fs.writeFileSync(storagePath, buffer);
+
+        const now = Date.now();
+        db.prepare(`
+          INSERT INTO attachments (
+            id, entry_id, user_id, kind, mime_type, file_name, size_bytes,
+            duration_sec, caption, waveform_json, storage_path, created_at, updated_at, deleted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+          ON CONFLICT(id) DO UPDATE SET
+            caption = excluded.caption,
+            updated_at = excluded.updated_at,
+            deleted_at = NULL
+        `).run(
+          id,
+          entryId,
+          session.user.id,
+          kind,
+          mimeType,
+          fileName,
+          buffer.length,
+          durationSec,
+          caption,
+          waveform ? JSON.stringify(waveform) : null,
+          storagePath,
+          now,
+          now
+        );
+
+        const row = db.prepare(`SELECT * FROM attachments WHERE id = ?`).get(id);
+        broadcastToUser(session.user.id, "sync", { reason: "attachment", serverTime: now }, session.token);
+        sendJson(req, res, 201, { attachment: serializeAttachment(row) });
+        return;
+      }
+
+      // ATTACHMENTS: Serve or delete specific attachment
+      if (pathname.startsWith("/api/attachments/")) {
+        const attachmentId = pathname.slice("/api/attachments/".length).trim();
+        const row = db
+          .prepare(`SELECT * FROM attachments WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+          .get(attachmentId, session.user.id);
+
+        if (!row) {
+          sendJson(req, res, 404, { error: "Attachment not found." });
+          return;
+        }
+
+        if (method === "DELETE") {
+          const now = Date.now();
+          db.prepare(`UPDATE attachments SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?`).run(
+            now,
+            now,
+            attachmentId,
+            session.user.id
+          );
+          if (row.storage_path && fs.existsSync(row.storage_path)) {
+            try {
+              fs.unlinkSync(row.storage_path);
+            } catch {
+              // ignore unlink failures
+            }
+          }
+          broadcastToUser(session.user.id, "sync", { reason: "attachment_deleted", serverTime: now }, session.token);
+          sendJson(req, res, 200, { ok: true, id: attachmentId, updatedAt: now });
+          return;
+        }
+
+        if (method === "GET") {
+          if (!fs.existsSync(row.storage_path)) {
+            sendJson(req, res, 404, { error: "Attachment file is missing on disk." });
+            return;
+          }
+          const stat = fs.statSync(row.storage_path);
+          const range = req.headers.range;
+          if (range) {
+            const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+            if (match) {
+              const start = match[1] ? Number(match[1]) : 0;
+              const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+              if (start <= end && start < stat.size) {
+                res.writeHead(206, {
+                  "Content-Type": row.mime_type,
+                  "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+                  "Accept-Ranges": "bytes",
+                  "Content-Length": end - start + 1,
+                  "Cache-Control": "private, max-age=31536000, immutable",
+                  ...getCorsHeaders(req),
+                });
+                fs.createReadStream(row.storage_path, { start, end }).pipe(res);
+                return;
+              }
+            }
+          }
+          res.writeHead(200, {
+            "Content-Type": row.mime_type,
+            "Content-Length": stat.size,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, max-age=31536000, immutable",
+            ...getCorsHeaders(req),
+          });
+          fs.createReadStream(row.storage_path).pipe(res);
+          return;
+        }
+      }
+
+      // EXPORT: Download JSON or Markdown
+      if (pathname === "/api/export" && method === "GET") {
+        const format = urlObj.searchParams.get("format") === "markdown" ? "markdown" : "json";
+        const rows = db
+          .prepare(`SELECT * FROM entries WHERE user_id = ? AND deleted_at IS NULL ORDER BY entry_date DESC`)
+          .all(session.user.id);
+        const entries = rows.map(serializeEntry);
+
+        if (format === "markdown") {
+          const md = entries
+            .map((e) => {
+              const dateLabel = new Date(e.entryDate).toLocaleString("en-US", {
+                dateStyle: "full",
+                timeStyle: "short",
+              });
+              const meta = [
+                e.feelings.length ? `Feelings: ${e.feelings.join(", ")}` : "",
+                e.contexts.length ? `Contexts: ${e.contexts.join(", ")}` : "",
+                e.locationLabel ? `Location: ${e.locationLabel}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return [
+                `# ${e.title || dateLabel}`,
+                `*${dateLabel}*${meta ? ` — ${meta}` : ""}`,
+                e.promptText ? `> Reflection prompt: ${e.promptText}` : "",
+                e.body,
+              ]
+                .filter(Boolean)
+                .join("\n\n");
+            })
+            .join("\n\n---\n\n");
+
+          res.writeHead(200, {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition": `attachment; filename="journal-export.md"`,
+            ...getCorsHeaders(req),
+          });
+          res.end(md);
+          return;
+        }
+
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="journal-export.json"`,
+          ...getCorsHeaders(req),
+        });
+        res.end(JSON.stringify({ exportedAt: new Date().toISOString(), entries }, null, 2));
+        return;
+      }
+
+      sendJson(req, res, 404, { error: "API route not found." });
+      return;
+    }
+
+    serveStatic(req, res, pathname);
+  } catch (err) {
+    const status = err?.status || 500;
+    const message = status < 500 ? err.message : "Something went wrong while saving your journal data.";
+    if (status >= 500) {
+      console.error("[Journal Server Error]", err);
+    }
+    if (!res.headersSent) {
+      sendJson(req, res, status, { error: message });
+    }
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Journal sync server running on http://${HOST}:${PORT}`);
+});

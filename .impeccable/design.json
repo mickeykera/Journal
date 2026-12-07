@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T15:16:00.000Z",
+  "title": "Design System: Journal",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Journal Indigo",
+        "canonical": "#4c3cd6",
+        "tonalRamp": ["#1f1859", "#2e2482", "#3d30ab", "#4c3cd6", "#6658e0", "#897dec", "#b6aff5", "#ece9fc"]
+      },
+      "canvas-light": {
+        "role": "neutral",
+        "displayName": "Lavender Mist Canvas",
+        "canonical": "#f4f3f8",
+        "tonalRamp": ["#17161f", "#343242", "#565366", "#7a768c", "#a9a6ba", "#d6d3e2", "#eceaf3", "#f4f3f8"]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Midnight Plum Ink",
+        "canonical": "#0e0d14",
+        "tonalRamp": ["#0e0d14", "#191824", "#222030", "#322f45", "#565366", "#8c88a1", "#a9a6ba", "#f4f3f8"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Top-level Journal screen title" },
+      "title": { "displayName": "Title", "purpose": "Entry titles and sheet headers" },
+      "body": { "displayName": "Body", "purpose": "Entry writing and reading prose" },
+      "editorial": { "displayName": "Editorial Serif", "purpose": "Reflection prompts and optional long-form writing voice" }
+    },
+    "shadows": [
+      {
+        "name": "shadow-border",
+        "value": "0px 0px 0px 1px oklch(0 0 0 / 0.06), 0px 1px 2px -1px oklch(0 0 0 / 0.06), 0px 2px 4px 0px oklch(0 0 0 / 0.04)",
+        "purpose": "Ambient card border and subtle surface lift in light mode"
+      },
+      {
+        "name": "shadow-floating",
+        "value": "0px 0px 0px 1px oklch(0 0 0 / 0.06), 0px 8px 24px -4px oklch(0.2 0.03 280 / 0.14)",
+        "purpose": "Floating mobile dock, popovers, and toast surfaces"
+      }
+    ],
+    "motion": [
+      { "name": "ease-out", "value": "cubic-bezier(0.23, 1, 0.32, 1)", "purpose": "Popovers, button press feedback, UI state transitions" },
+      { "name": "ease-drawer", "value": "cubic-bezier(0.32, 0.72, 0, 1)", "purpose": "iOS sheet enter, swipe release, and background indent" }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Pill Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary compose and save pill action.",
+      "html": "<button class=\"ds-btn-primary\">New Entry</button>",
+      "css": ".ds-btn-primary { background: var(--accent-solid, #4c3cd6); color: #ffffff; border: none; border-radius: 9999px; padding: 10px 18px; font-weight: 600; font-size: 14.5px; transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-primary:hover { background: #4132c4; } .ds-btn-primary:active { transform: scale(0.96); }"
+    },
+    {
+      "name": "Journal Entry Card",
+      "kind": "card",
+      "refersTo": "card-entry",
+      "description": "Elevated timeline card holding prose, reflection prompt, attachments, and State of Mind badge.",
+      "html": "<article class=\"ds-entry-card\"><h3>Checking in tonight</h3><p>Naming what felt heavy took the pressure off.</p></article>",
+      "css": ".ds-entry-card { background: var(--bg-surface, #ffffff); color: var(--text-primary, #17161f); border: 1px solid transparent; border-radius: 22px; padding: 20px; box-shadow: 0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px 0 oklch(0 0 0 / 0.04); }"
+    },
+    {
+      "name": "Filter Pill",
+      "kind": "chip",
+      "refersTo": "chip-filter",
+      "description": "Horizontal timeline filter chip with active indigo state.",
+      "html": "<button class=\"ds-chip\" aria-pressed=\"true\">All Entries</button>",
+      "css": ".ds-chip { background: var(--bg-surface, #ffffff); color: var(--text-secondary, #565366); border: none; border-radius: 9999px; padding: 6px 14px; font-size: 13px; font-weight: 600; } .ds-chip[aria-pressed=\"true\"] { background: var(--accent-solid, #4c3cd6); color: #ffffff; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Quiet Tactile Sanctuary",
+    "overview": "Journal pairs Apple iOS Journal’s calm material hierarchy with direct, low-friction emotional honesty. Surfaces stay quiet and warm so personal thoughts, voice memos, and photos hold visual priority while navigation, filters, and sheets recede into translucent blurred chrome.",
+    "keyCharacteristics": [
+      "Translucent floating headers and mobile bottom compose capsule over continuous grouped surfaces",
+      "Indigo-violet primary accent reserved strictly for active controls, selection, and primary compose/save actions",
+      "Full Light and Dark appearance parity with WCAG AA/AAA verified contrast ratios across text and semantic State of Mind badges",
+      "Interruptible velocity-aware sheets (@base-ui/react/drawer) with background indent scaling and prefers-reduced-motion support"
+    ],
+    "rules": [
+      {
+        "name": "The One Accent Rule",
+        "body": "Journal Indigo marks primary intent and active state only; cards, prompts, and insights remain calm neutrals or gentle soft tints.",
+        "section": "colors"
+      },
+      {
+        "name": "The Semantic Separation Rule",
+        "body": "Text danger uses --danger-text while solid destructive buttons use --danger-solid so white button labels preserve >= 5.3:1 contrast in both Light and Dark themes.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do pair State of Mind valence colors with text labels and the MoodBloom SVG mark.",
+      "Do suppress CSS transitions briefly via synchronous style flush during Light/Dark theme swaps.",
+      "Do enforce 16px minimum input font size and overscroll-behavior: contain inside sheets."
+    ],
+    "donts": [
+      "Don't gate local-host sync solely on navigator.onLine, or block keyboard shortcuts with entrance delays.",
+      "Don't apply user-select: none to body text or journal entries.",
+      "Don't leave :hover styles ungated on touch screens."
+    ]
+  }
+}

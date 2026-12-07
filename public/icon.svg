@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6B5CF6" />
+      <stop offset="55%" stop-color="#4A3CC9" />
+      <stop offset="100%" stop-color="#2D237E" />
+    </linearGradient>
+    <linearGradient id="petal1" x1="256" y1="108" x2="256" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD29D" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#F28482" stop-opacity="0.9" />
+    </linearGradient>
+    <linearGradient id="petal2" x1="128" y1="168" x2="384" y2="376" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B8C0FF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#7F73FF" stop-opacity="0.85" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <path
+    d="M256 108C294 168 318 222 318 272C318 320 290 364 256 392C222 364 194 320 194 272C194 222 218 168 256 108Z"
+    fill="url(#petal1)"
+  />
+  <path
+    d="M132 188C194 202 240 232 256 286C222 332 174 348 134 334C108 302 106 238 132 188Z"
+    fill="url(#petal2)"
+  />
+  <path
+    d="M380 188C318 202 272 232 256 286C290 332 338 348 378 334C404 302 406 238 380 188Z"
+    fill="url(#petal2)"
+  />
+  <circle cx="256" cy="288" r="24" fill="#FFFDF9" fill-opacity="0.95" />
+</svg>
