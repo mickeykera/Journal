@@ -29,6 +29,7 @@ db.exec(`
     profile_color TEXT,
     profile_song_url TEXT,
     top_connections_json TEXT DEFAULT '[]',
+    is_pro INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -124,6 +125,9 @@ if (!userColumns.includes('profile_song_url')) {
 }
 if (!userColumns.includes('top_connections_json')) {
   db.exec(`ALTER TABLE users ADD COLUMN top_connections_json TEXT DEFAULT '[]'`);
+}
+if (!userColumns.includes('is_pro')) {
+  db.exec(`ALTER TABLE users ADD COLUMN is_pro INTEGER NOT NULL DEFAULT 0`);
 }
 
 export { DATA_DIR, UPLOADS_DIR, DB_PATH };

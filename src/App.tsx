@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Drawer } from "@base-ui/react/drawer";
 import { MotionConfig } from "motion/react";
 import { Toaster } from "sonner";
+import { toast } from "sonner";
 import {
   BarChart3,
   Bookmark,
@@ -10,6 +11,7 @@ import {
   Flame,
   Lock,
   Music2,
+  MessageCircle,
   PenLine,
   Plus,
   Search,
@@ -29,6 +31,7 @@ import { EntrySheet } from "./components/EntrySheet";
 import { InsightsSheet } from "./components/InsightsSheet";
 import { AccountSheet } from "./components/AccountSheet";
 import { ReflectionsDrawer } from "./components/ReflectionsDrawer";
+import { AIConfidantSheet } from "./components/AIConfidantSheet";
 import { PasscodeLockScreen } from "./components/PasscodeLockScreen";
 
 const FILTERS: { value: EntryFilter; label: string }[] = [
@@ -53,6 +56,7 @@ export function App() {
 
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [reflectionsOpen, setReflectionsOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
 
   const resolvedTheme = resolveTheme(store.themePref);
@@ -148,7 +152,7 @@ export function App() {
   // Keyboard shortcut 'n' to start a new entry when not typing in inputs
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (store.isLocked || composerOpen || insightsOpen || accountOpen || reflectionsOpen) return;
+      if (store.isLocked || composerOpen || insightsOpen || accountOpen || reflectionsOpen || aiOpen) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement)?.isContentEditable) {
         return;
@@ -160,7 +164,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [store.isLocked, composerOpen, insightsOpen, accountOpen, reflectionsOpen]);
+    }, [store.isLocked, composerOpen, insightsOpen, accountOpen, reflectionsOpen, aiOpen]);
 
   return (
     <MotionConfig reducedMotion="user">
@@ -275,6 +279,23 @@ export function App() {
                 >
                   <BarChart3 size={17} strokeWidth={1.9} absoluteStrokeWidth style={{ color: "var(--accent-text)" }} />
                   <span className="hidden sm:inline">Insights</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!store.user?.isPro) {
+                      toast.error("AI Confidant is a Pro feature. Upgrade to unlock.");
+                      return;
+                    }
+                    setAiOpen(true);
+                  }}
+                  aria-label="Open AI confidant to talk"
+                  className="pressable hover-surface flex h-10 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  <MessageCircle size={16} strokeWidth={1.9} absoluteStrokeWidth style={{ color: "var(--accent-text)" }} />
+                  <span className="hidden sm:inline">Confidant</span>
                 </button>
 
                 <button
@@ -797,6 +818,11 @@ export function App() {
           onRevokeDevice={store.revokeDevice}
           onUpdatePreferences={store.updateAccountPreferences}
           onLockNow={() => store.setIsLocked(true)}
+        />
+
+        <AIConfidantSheet
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
         />
       </Drawer.Provider>
     </MotionConfig>

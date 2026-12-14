@@ -283,3 +283,15 @@ export function getSyncStreamUrl(): string {
   const path = token ? `/api/sync/stream?token=${encodeURIComponent(token)}` : "/api/sync/stream";
   return buildApiUrl(path);
 }
+
+export interface AIMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function apiAIChat(message: string, history: AIMessage[] = []) {
+  return request<{ reply: string; timestamp: number }>("/api/ai/chat", {
+    method: "POST",
+    body: JSON.stringify({ message, history }),
+  });
+}

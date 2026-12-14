@@ -158,6 +158,35 @@ function countWords(text) {
   return trimmed.split(/\s+/).length;
 }
 
+function generateFallbackReply(message) {
+  const lower = message.toLowerCase();
+  const templates = [
+    "I hear you, and I'm glad you're sharing this with me. It sounds like a lot to carry right now.",
+    "Thank you for trusting me with this. What you're feeling makes sense, and you don't have to go through it alone.",
+    "I'm here with you. It sounds like this has been weighing on you — would you like to tell me more about what's hardest right now?",
+    "That sounds really difficult. I can hear how much this matters to you, and I want you to know your feelings are valid.",
+    "I'm listening. Sometimes just putting words to what's going on can help a little. What's been on your mind the most today?",
+  ];
+
+  if (lower.includes("sad") || lower.includes("depress") || lower.includes("down")) {
+    return "I can hear the sadness in what you're sharing, and I want you to know it's okay to feel this way. You're not alone in this — would you like to tell me more about what's been feeling heavy?";
+  }
+  if (lower.includes("anxious") || lower.includes("worry") || lower.includes("worried") || lower.includes("stress")) {
+    return "It sounds like you're carrying a lot of worry right now. That's a really human thing to feel, especially when there's a lot on your plate. What's one thing that's been on your mind the most?";
+  }
+  if (lower.includes("angry") || lower.includes("mad") || lower.includes("frustrat")) {
+    return "I can hear the frustration in your words, and that's completely valid. It sounds like something important to you isn't going the way you hoped. What happened?";
+  }
+  if (lower.includes("lonely") || lower.includes("alone")) {
+    return "I hear how lonely that can feel, and I'm glad you reached out. Even though it might not feel like it right now, there are people who care about you. Would you like to talk more about what's been going on?";
+  }
+  if (lower.includes("crisis") || lower.includes("suicide") || lower.includes("self-harm") || lower.includes("kill myself")) {
+    return "I'm really concerned about you right now. Please consider reaching out to a trusted friend, family member, or a professional helpline. You matter, and there are people who want to support you. In the US, you can call or text 988 to connect with the Suicide & Crisis Lifeline.";
+  }
+
+  return templates[Math.floor(Math.random() * templates.length)];
+}
+
 function seedStarterEntriesForUser(userId) {
   const now = Date.now();
   const day = 86_400_000;
@@ -677,11 +706,68 @@ const server = http.createServer(async (req, res) => {
           sendJson(req, res, 404, { error: "Link not found." });
           return;
         }
-        sendJson(req, res, 200, { ok: true });
+      sendJson(req, res, 200, { ok: true });
+      return;
+    }
+
+    // AI CONFIDANT: Chat with an empathetic AI (Pro feature)
+    if (pathname === "/api/ai/chat" && method === "POST") {
+      if (!session.user.isPro) {
+        sendJson(req, res, 403, { error: "AI Confidant is a Pro feature. Upgrade to unlock." });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const message = String(body.message || "").trim();
+      const history = Array.isArray(body.history) ? body.history.slice(0, 20) : [];
+
+      if (!message) {
+        sendJson(req, res, 400, { error: "Please share what's on your mind." });
         return;
       }
 
-      // ACCOUNT: Verify passcode
+      const openaiKey = process.env.OPENAI_API_KEY || process.env.ANTHROPIC_API_KEY;
+      let reply;
+
+      if (openaiKey) {
+        try {
+          const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${openaiKey}`,
+            },
+            body: JSON.stringify({
+              model: "gpt-3.5-turbo",
+              messages: [
+                {
+                  role: "system",
+                  content: "You are a compassionate, empathetic AI confidant for a journaling app. The user is sharing something personal and may be going through a difficult time. Be warm, gentle, non-judgmental, and supportive. Listen first, validate their feelings, and offer gentle reflection rather than advice. Keep responses concise (2-4 sentences). Do not provide medical or crisis intervention advice; if the user mentions self-harm or crisis, gently suggest reaching out to a trusted person or professional helpline.",
+                },
+                ...history.map((h) => ({ role: h.role, content: h.content })),
+                { role: "user", content: message },
+              ],
+              temperature: 0.7,
+              max_tokens: 300,
+            }),
+          });
+          if (aiRes.ok) {
+            const aiData = await aiRes.json();
+            reply = aiData.choices?.[0]?.message?.content || "";
+          } else {
+            reply = generateFallbackReply(message);
+          }
+        } catch {
+          reply = generateFallbackReply(message);
+        }
+      } else {
+        reply = generateFallbackReply(message);
+      }
+
+      sendJson(req, res, 200, { reply, timestamp: Date.now() });
+      return;
+    }
+
+    // ACCOUNT: Verify passcode
       if (pathname === "/api/account/verify-passcode" && method === "POST") {
         const body = await readJsonBody(req);
         const passcode = String(body.passcode || "");

@@ -11,6 +11,7 @@ export interface UserProfile {
   profileColor: string | null;
   profileSongUrl: string | null;
   topConnections: string[];
+  isPro: boolean;
   hasPasscode: boolean;
   autoLockMinutes: number;
   themePreference: ThemePreference;

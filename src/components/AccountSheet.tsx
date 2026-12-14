@@ -922,7 +922,7 @@ export function AccountSheet({
               >
                 <h3 className="text-[15px] font-semibold">Go Pro</h3>
                 <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                  Unlock extra entries, themes, and sync capacity.
+                  Unlock extra entries, themes, sync capacity, and the AI Confidant to talk things through.
                 </p>
                 <button
                   onClick={handleGoPro}

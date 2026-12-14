@@ -127,6 +127,7 @@ export function serializeUser(row) {
     profileColor: row.profile_color || null,
     profileSongUrl: row.profile_song_url || null,
     topConnections: row.top_connections_json ? JSON.parse(row.top_connections_json) : [],
+    isPro: Boolean(row.is_pro),
     hasPasscode: Boolean(row.passcode_hash),
     autoLockMinutes: row.auto_lock_minutes,
     themePreference: row.theme_preference,
