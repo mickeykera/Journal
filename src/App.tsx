@@ -23,6 +23,7 @@ import { useJournalStore } from "./hooks/useJournalStore";
 import { computeInsights } from "./lib/insights";
 import { formatRelativeDay, toLocalDayKey } from "./lib/date";
 import { resolveTheme } from "./lib/theme";
+import { isSafeUrl, sanitizeUrl } from "./lib/security";
 import { EntryCard } from "./components/EntryCard";
 import { EntrySheet } from "./components/EntrySheet";
 import { InsightsSheet } from "./components/InsightsSheet";
@@ -306,9 +307,9 @@ export function App() {
               className="relative aspect-[16/9] overflow-hidden rounded-[24px] border border-[var(--border-subtle)] shadow-[var(--shadow-floating)] mb-5"
               style={{ backgroundColor: "var(--bg-surface-secondary)" }}
             >
-              {store.user.bannerUrl && (
+              {store.user.bannerUrl && isSafeUrl(store.user.bannerUrl) && (
                 <img
-                  src={store.user.bannerUrl}
+                  src={sanitizeUrl(store.user.bannerUrl)!}
                   alt="Profile banner"
                   className="w-full h-full object-cover"
                   style={{ display: "block" }}
@@ -316,9 +317,9 @@ export function App() {
               )}
               <div className="absolute inset-0 flex items-end p-5">
                 <div className="flex items-center gap-3">
-                  {store.user.avatarUrl ? (
+                  {store.user.avatarUrl && isSafeUrl(store.user.avatarUrl) ? (
                     <img
-                      src={store.user.avatarUrl}
+                      src={sanitizeUrl(store.user.avatarUrl)!}
                       alt="Avatar"
                       className="h-14 w-14 rounded-full object-cover border-3 border-white"
                       style={{ display: "block" }}
@@ -343,11 +344,11 @@ export function App() {
                       </p>
                     )}
                   </div>
-                  {store.user.profileSongUrl && (
+                  {store.user.profileSongUrl && isSafeUrl(store.user.profileSongUrl) && (
                     <div className="flex items-center gap-1.5 text-[11px]">
                       <Music2 size={13} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
                       <a
-                        href={store.user.profileSongUrl}
+                        href={sanitizeUrl(store.user.profileSongUrl)!}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-[var(--accent-text)] underline underline-offset-2"

@@ -7,6 +7,7 @@ import {
   apiDeleteSavedLink,
   apiListSavedLinks,
 } from "../lib/api";
+import { isSafeUrl } from "../lib/security";
 
 const STATUS_LABELS: Record<string, string> = {
   want: "Want",
@@ -132,7 +133,9 @@ export function SavedLinksSection({ links, onLinksChange }: SavedLinksSectionPro
               key={link.id}
               className="pressable group relative rounded-xl p-3 hover-card border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors"
               style={{ cursor: "pointer" }}
-              onClick={() => window.open(link.url, "_blank", "noopener,noreferrer")}
+              onClick={() => {
+                if (isSafeUrl(link.url)) window.open(link.url, "_blank", "noopener,noreferrer");
+              }}
             >
               <div className="flex items-start justify-between gap-2 mb-2">
                 <div className="flex items-center gap-1.5">

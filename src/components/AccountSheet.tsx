@@ -26,6 +26,7 @@ import {
   setApiBaseUrl,
   apiUpdateProfile,
 } from "../lib/api";
+import { isSafeUrl, sanitizeUrl } from "../lib/security";
 import { formatRelativeLastSeen } from "../lib/date";
 import { exportLocalJournal } from "../lib/exportLocal";
 import { startProCheckout } from "../lib/billing";
@@ -1051,13 +1052,13 @@ export function AccountSheet({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {user?.bannerUrl && (
+                    {user?.bannerUrl && isSafeUrl(user.bannerUrl) && (
                       <div
                         className="aspect-[16/9] rounded-xl overflow-hidden relative"
                         style={{ backgroundColor: "var(--bg-surface)" }}
                       >
                         <img
-                          src={user.bannerUrl}
+                          src={sanitizeUrl(user.bannerUrl)!}
                           alt="Profile banner"
                           className="w-full h-full object-cover"
                           style={{ display: "block" }}
@@ -1065,9 +1066,9 @@ export function AccountSheet({
                       </div>
                     )}
                     <div className="flex items-center gap-3">
-                      {user?.avatarUrl ? (
+                      {user?.avatarUrl && isSafeUrl(user.avatarUrl) ? (
                         <img
-                          src={user.avatarUrl}
+                          src={sanitizeUrl(user.avatarUrl)!}
                           alt="Avatar"
                           className="h-12 w-12 rounded-full object-cover border-2 border-white"
                           style={{ display: "block" }}
@@ -1119,12 +1120,12 @@ export function AccountSheet({
                         ))}
                       </div>
                     )}
-                    {user?.profileSongUrl && (
+                    {user?.profileSongUrl && isSafeUrl(user.profileSongUrl) && (
                       <div className="flex items-center gap-2 text-[12px]">
                         <Music2 size={14} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
                         <span style={{ color: "var(--text-secondary)" }}>Profile song: </span>
                         <a
-                          href={user.profileSongUrl}
+                          href={sanitizeUrl(user.profileSongUrl)!}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-[var(--accent-text)] underline underline-offset-2"

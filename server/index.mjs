@@ -12,6 +12,21 @@ import {
   serializeUser,
   verifySecret,
 } from "./auth.mjs";
+import {
+  rateLimit,
+  authRateLimit,
+  recordFailedLogin,
+  clearFailedLogins,
+  getFailedLoginStatus,
+  securityHeaders,
+  sessionCookie,
+  getCorsHeaders,
+  isValidUrl,
+  sanitizeString,
+  isValidUUID,
+  isValidMimeType,
+  IS_PRODUCTION,
+} from "./security.mjs";
 
 const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -34,23 +49,12 @@ function broadcastToUser(userId, eventName, payload, excludeToken = null) {
   }
 }
 
-function getCorsHeaders(req) {
-  const origin = req.headers.origin;
-  if (!origin) return {};
-  return {
-    "Access-Control-Allow-Origin": origin,
-    Vary: "Origin",
-    "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  };
-}
-
 function sendJson(req, res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    ...securityHeaders(),
     ...getCorsHeaders(req),
     ...extraHeaders,
   });
@@ -83,11 +87,11 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
 }
 
 function setSessionCookie(token, maxAgeSec = 60 * 60 * 24 * 60) {
-  return `journal_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
+  return sessionCookie(token, maxAgeSec);
 }
 
 function clearSessionCookie() {
-  return `journal_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+  return `journal_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${IS_PRODUCTION ? "; Secure" : ""}`;
 }
 
 function serializeEntry(row) {
@@ -105,16 +109,16 @@ function serializeEntry(row) {
   }
   return {
     id: row.id,
-    title: row.title,
-    body: row.body,
+    title: sanitizeString(row.title, 300),
+    body: sanitizeString(row.body, 100_000),
     entryDate: row.entry_date,
     moodValence: row.mood_valence,
     moodKind: row.mood_kind,
     feelings,
     contexts,
     promptId: row.prompt_id,
-    promptText: row.prompt_text,
-    locationLabel: row.location_label,
+    promptText: sanitizeString(row.prompt_text, 400),
+    locationLabel: sanitizeString(row.location_label, 120),
     isBookmarked: Boolean(row.is_bookmarked),
     isPinned: Boolean(row.is_pinned),
     wordCount: row.word_count,
@@ -136,10 +140,10 @@ function serializeAttachment(row) {
     entryId: row.entry_id,
     kind: row.kind,
     mimeType: row.mime_type,
-    fileName: row.file_name,
+    fileName: sanitizeString(row.file_name, 160),
     sizeBytes: row.size_bytes,
     durationSec: row.duration_sec,
-    caption: row.caption,
+    caption: sanitizeString(row.caption, 300),
     waveform,
     url: `/api/attachments/${row.id}`,
     createdAt: row.created_at,
@@ -236,6 +240,10 @@ const MIME_BY_EXT = {
   ".ico": "image/x-icon",
 };
 
+const ALLOWED_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
+const ALLOWED_AUDIO_MIMES = ["audio/webm", "audio/mp4", "audio/m4a", "audio/ogg", "audio/wav", "audio/mpeg"];
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
 function serveStatic(req, res, pathname) {
   if (!fs.existsSync(DIST_DIR)) {
     sendJson(req, res, 404, { error: "Frontend build not found. Run Vite dev server or npm run build." });
@@ -248,7 +256,11 @@ function serveStatic(req, res, pathname) {
   }
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_BY_EXT[ext] || "application/octet-stream";
-  res.writeHead(200, { "Content-Type": mime });
+  res.writeHead(200, {
+    "Content-Type": mime,
+    ...securityHeaders(),
+    ...getCorsHeaders(req),
+  });
   fs.createReadStream(filePath).pipe(res);
 }
 
@@ -256,9 +268,25 @@ const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const pathname = urlObj.pathname;
   const method = req.method || "GET";
+  const clientIp = req.socket.remoteAddress || "unknown";
+
+  // Global rate limiting
+  const limit = rateLimit(clientIp);
+  if (!limit.allowed) {
+    res.writeHead(429, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...securityHeaders(),
+      ...getCorsHeaders(req),
+      "Retry-After": String(limit.retryAfter || 60),
+    });
+    res.end(JSON.stringify({ error: "Too many requests. Please slow down." }));
+    return;
+  }
 
   if (method === "OPTIONS") {
     res.writeHead(204, {
+      ...securityHeaders(),
       ...getCorsHeaders(req),
       "Access-Control-Max-Age": "86400",
     });
@@ -280,7 +308,9 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await readJsonBody(req);
-      const origin = `${req.headers["x-forwarded-proto"] || "http"}://${req.headers.host || "localhost:3001"}`;
+      const origin = IS_PRODUCTION
+        ? `https://${req.headers.host || "localhost"}`
+        : `http://${req.headers.host || "localhost:3001"}`;
       try {
         const stripe = new Stripe(stripeKey);
         const priceId = process.env.STRIPE_PRO_PRICE_ID || "price_1Jxxxxxxx";
@@ -294,7 +324,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(req, res, 200, { clientSecret: session.client_secret });
         return;
       } catch (err) {
-        sendJson(req, res, 500, { error: err instanceof Error ? err.message : "Checkout session failed" });
+        sendJson(req, res, 500, { error: "Checkout session failed." });
         return;
       }
     }
@@ -302,6 +332,7 @@ const server = http.createServer(async (req, res) => {
     // AUTH: Register
     if (pathname === "/api/auth/register" && method === "POST") {
       const body = await readJsonBody(req);
+      const authLimit = authRateLimit(clientIp, String(body.email || ""));
       const email = String(body.email || "").trim().toLowerCase();
       const password = String(body.password || "");
       const displayName = String(body.displayName || "").trim() || email.split("@")[0] || "Journaler";
@@ -312,8 +343,12 @@ const server = http.createServer(async (req, res) => {
         sendJson(req, res, 400, { error: "Enter a valid email address so your entries can sync across devices." });
         return;
       }
-      if (password.length < 6) {
-        sendJson(req, res, 400, { error: "Choose a password with at least 6 characters." });
+      if (password.length < 8) {
+        sendJson(req, res, 400, { error: "Choose a password with at least 8 characters." });
+        return;
+      }
+      if (displayName.length > 60) {
+        sendJson(req, res, 400, { error: "Display name is too long." });
         return;
       }
 
@@ -360,16 +395,29 @@ const server = http.createServer(async (req, res) => {
       const password = String(body.password || "");
       const deviceName = String(body.deviceName || "Browser").trim();
 
+      // Check lockout before any lookup
+      const lockStatus = getFailedLoginStatus(email);
+      if (lockStatus.locked) {
+        sendJson(req, res, 429, {
+          error: `Too many failed sign-in attempts. Try again in ${lockStatus.remaining} seconds.`,
+        });
+        return;
+      }
+
       if (!email || !password) {
+        recordFailedLogin(email);
         sendJson(req, res, 400, { error: "Enter both your email and password to sign in." });
         return;
       }
 
       const userRow = db.prepare(`SELECT * FROM users WHERE email = ?`).get(email);
       if (!userRow || !verifySecret(password, userRow.password_hash)) {
+        recordFailedLogin(email);
         sendJson(req, res, 401, { error: "Email or password didn’t match. Check your details and try again." });
         return;
       }
+
+      clearFailedLogins(email);
 
       const { token } = createSession(userRow.id, deviceName);
       sendJson(
@@ -473,16 +521,17 @@ const server = http.createServer(async (req, res) => {
         const body = await readJsonBody(req);
         const now = Date.now();
         const bio = typeof body.bio === "string" ? body.bio.trim().slice(0, 500) : null;
-        const avatarUrl = typeof body.avatarUrl === "string" ? body.avatarUrl.trim().slice(0, 500) || null : null;
-        const bannerUrl = typeof body.bannerUrl === "string" ? body.bannerUrl.trim().slice(0, 500) || null : null;
+        const avatarUrl = isValidUrl(body.avatarUrl) ? body.avatarUrl.trim().slice(0, 500) : null;
+        const bannerUrl = isValidUrl(body.bannerUrl) ? body.bannerUrl.trim().slice(0, 500) : null;
         const profileColor =
           typeof body.profileColor === "string" && /^#[0-9A-Fa-f]{6}$/.test(body.profileColor)
             ? body.profileColor
             : null;
-        const profileSongUrl =
-          typeof body.profileSongUrl === "string" ? body.profileSongUrl.trim().slice(0, 500) || null : null;
+        const profileSongUrl = isValidUrl(body.profileSongUrl)
+          ? body.profileSongUrl.trim().slice(0, 500)
+          : null;
         const topConnections = Array.isArray(body.topConnections)
-          ? body.topConnections.slice(0, 8).map((c) => String(c).trim()).filter(Boolean)
+          ? body.topConnections.slice(0, 8).map((c) => sanitizeString(String(c), 80)).filter(Boolean)
           : [];
 
         db.prepare(
@@ -511,16 +560,18 @@ const server = http.createServer(async (req, res) => {
       // SAVED LINKS: List user's scrapbook links
       if (pathname === "/api/saved-links" && method === "GET") {
         const status = urlObj.searchParams.get("status") || null;
-        const rows = status
-          ? db.prepare(`SELECT * FROM saved_links WHERE user_id = ? AND status = ? ORDER BY created_at DESC`).all(session.user.id, status)
+        const validStatuses = ["want", "remember", "got"];
+        const statusFilter = validStatuses.includes(status) ? status : null;
+        const rows = statusFilter
+          ? db.prepare(`SELECT * FROM saved_links WHERE user_id = ? AND status = ? ORDER BY created_at DESC`).all(session.user.id, statusFilter)
           : db.prepare(`SELECT * FROM saved_links WHERE user_id = ? ORDER BY created_at DESC`).all(session.user.id);
         sendJson(req, res, 200, {
           links: rows.map((r) => ({
             id: r.id,
-            url: r.url,
-            title: r.title,
-            description: r.description,
-            sourcePlatform: r.source_platform,
+            url: sanitizeString(r.url, 500),
+            title: sanitizeString(r.title, 200),
+            description: sanitizeString(r.description, 1000),
+            sourcePlatform: sanitizeString(r.source_platform, 50),
             tags: r.tags_json ? JSON.parse(r.tags_json) : [],
             status: r.status,
             createdAt: r.created_at,
@@ -539,10 +590,10 @@ const server = http.createServer(async (req, res) => {
         const title = String(body.title || "").trim().slice(0, 200);
         const description = String(body.description || "").trim().slice(0, 1000);
         const sourcePlatform = String(body.sourcePlatform || "").trim().slice(0, 50);
-        const tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String).filter(Boolean) : [];
+        const tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map((t) => sanitizeString(String(t), 80)).filter(Boolean) : [];
         const status = ["want", "remember", "got"].includes(body.status) ? body.status : "want";
-        if (!url) {
-          sendJson(req, res, 400, { error: "A URL is required." });
+        if (!url || !isValidUrl(url)) {
+          sendJson(req, res, 400, { error: "A valid URL is required." });
           return;
         }
         db.prepare(
@@ -566,8 +617,8 @@ const server = http.createServer(async (req, res) => {
       // SAVED LINKS: Update a link
       if (pathname.startsWith("/api/saved-links/") && method === "PATCH") {
         const linkId = pathname.split("/").pop();
-        if (!linkId) {
-          sendJson(req, res, 400, { error: "Link ID required." });
+        if (!linkId || !isValidUUID(linkId)) {
+          sendJson(req, res, 400, { error: "Invalid link ID." });
           return;
         }
         const body = await readJsonBody(req);
@@ -579,7 +630,13 @@ const server = http.createServer(async (req, res) => {
         if (typeof body.sourcePlatform === "string") { fields.push("source_platform = ?"); params.push(body.sourcePlatform.trim().slice(0, 50)); }
         if (Array.isArray(body.tags)) { fields.push("tags_json = ?"); params.push(JSON.stringify(body.tags.slice(0, 10))); }
         if (["want", "remember", "got"].includes(body.status)) { fields.push("status = ?"); params.push(body.status); }
-        if (typeof body.url === "string") { fields.push("url = ?"); params.push(body.url.trim()); }
+        if (typeof body.url === "string") {
+          if (!isValidUrl(body.url)) {
+            sendJson(req, res, 400, { error: "Invalid URL." });
+            return;
+          }
+          fields.push("url = ?"); params.push(body.url.trim());
+        }
         if (fields.length === 0) {
           sendJson(req, res, 400, { error: "Nothing to update." });
           return;
@@ -588,18 +645,18 @@ const server = http.createServer(async (req, res) => {
         params.push(now);
         params.push(linkId);
         params.push(session.user.id);
-        const resul = db.prepare(`UPDATE saved_links SET ${fields.join(", ")} WHERE id = ? AND user_id = ?`).run(...params);
-        if (resul.changes === 0) {
+        const result = db.prepare(`UPDATE saved_links SET ${fields.join(", ")} WHERE id = ? AND user_id = ?`).run(...params);
+        if (result.changes === 0) {
           sendJson(req, res, 404, { error: "Link not found." });
           return;
         }
         const row = db.prepare(`SELECT * FROM saved_links WHERE id = ?`).get(linkId);
         sendJson(req, res, 200, {
           id: row.id,
-          url: row.url,
-          title: row.title,
-          description: row.description,
-          sourcePlatform: row.source_platform,
+          url: sanitizeString(row.url, 500),
+          title: sanitizeString(row.title, 200),
+          description: sanitizeString(row.description, 1000),
+          sourcePlatform: sanitizeString(row.source_platform, 50),
           tags: row.tags_json ? JSON.parse(row.tags_json) : [],
           status: row.status,
           createdAt: row.created_at,
@@ -611,8 +668,8 @@ const server = http.createServer(async (req, res) => {
       // SAVED LINKS: Delete a link
       if (pathname.startsWith("/api/saved-links/") && method === "DELETE") {
         const linkId = pathname.split("/").pop();
-        if (!linkId) {
-          sendJson(req, res, 400, { error: "Link ID required." });
+        if (!linkId || !isValidUUID(linkId)) {
+          sendJson(req, res, 400, { error: "Invalid link ID." });
           return;
         }
         const result = db.prepare(`DELETE FROM saved_links WHERE id = ? AND user_id = ?`).run(linkId, session.user.id);
@@ -660,10 +717,18 @@ const server = http.createServer(async (req, res) => {
 
       // SYNC: SSE stream for live cross-device updates
       if (pathname === "/api/sync/stream" && method === "GET") {
+        // Reject token-in-query-params (leaks in logs/Referer); require cookie or Bearer
+        const hasAuthHeader = req.headers.authorization && req.headers.authorization.startsWith("Bearer ");
+        const hasCookie = req.headers.cookie && req.headers.cookie.includes("journal_session=");
+        if (!hasAuthHeader && !hasCookie) {
+          sendJson(req, res, 401, { error: "Authentication required via cookie or Bearer token." });
+          return;
+        }
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive",
+          ...securityHeaders(),
           ...getCorsHeaders(req),
         });
         res.write(`event: connected\ndata: ${JSON.stringify({ serverTime: Date.now() })}\n\n`);
@@ -764,8 +829,8 @@ const server = http.createServer(async (req, res) => {
               continue; // Server already holds a newer revision
             }
 
-            const title = String(raw.title || "").slice(0, 300);
-            const entryBody = String(raw.body || "").slice(0, 100_000);
+            const title = sanitizeString(String(raw.title || ""), 300);
+            const entryBody = sanitizeString(String(raw.body || ""), 100_000);
             const entryDate = Number(raw.entryDate) || serverTime;
             const moodValence =
               raw.moodValence === null || raw.moodValence === undefined
@@ -774,9 +839,9 @@ const server = http.createServer(async (req, res) => {
             const moodKind = raw.moodKind === "moment" || raw.moodKind === "daily" ? raw.moodKind : null;
             const feelings = Array.isArray(raw.feelings) ? raw.feelings.slice(0, 12).map(String) : [];
             const contexts = Array.isArray(raw.contexts) ? raw.contexts.slice(0, 12).map(String) : [];
-            const promptId = raw.promptId ? String(raw.promptId).slice(0, 80) : null;
-            const promptText = raw.promptText ? String(raw.promptText).slice(0, 400) : null;
-            const locationLabel = String(raw.locationLabel || "").slice(0, 120);
+            const promptId = raw.promptId ? sanitizeString(String(raw.promptId), 80) : null;
+            const promptText = raw.promptText ? sanitizeString(String(raw.promptText), 400) : null;
+            const locationLabel = sanitizeString(String(raw.locationLabel || ""), 120);
             const isBookmarked = raw.isBookmarked ? 1 : 0;
             const isPinned = raw.isPinned ? 1 : 0;
             const wordCount = countWords(`${title} ${entryBody}`);
@@ -839,21 +904,25 @@ const server = http.createServer(async (req, res) => {
         const entryId = String(body.entryId || "");
         const kind = body.kind === "audio" ? "audio" : body.kind === "photo" ? "photo" : null;
         const mimeType = String(body.mimeType || "").toLowerCase();
-        const fileName = String(body.fileName || "attachment").slice(0, 160);
+        const fileName = sanitizeString(String(body.fileName || "attachment"), 160);
         const durationSec = typeof body.durationSec === "number" ? body.durationSec : null;
-        const caption = String(body.caption || "").slice(0, 300);
+        const caption = sanitizeString(String(body.caption || ""), 300);
         const waveform = Array.isArray(body.waveform) ? body.waveform.slice(0, 80).map(Number) : null;
         const dataBase64 = String(body.dataBase64 || "");
 
+        if (!isValidUUID(id)) {
+          sendJson(req, res, 400, { error: "Invalid attachment ID." });
+          return;
+        }
         if (!entryId || !kind || !dataBase64) {
           sendJson(req, res, 400, { error: "Attachment upload is missing required file data." });
           return;
         }
-        if (kind === "photo" && !mimeType.startsWith("image/")) {
+        if (kind === "photo" && !isValidMimeType(mimeType, ALLOWED_IMAGE_MIMES)) {
           sendJson(req, res, 400, { error: "Only image files can be attached as photos." });
           return;
         }
-        if (kind === "audio" && !mimeType.startsWith("audio/") && !mimeType.startsWith("video/webm")) {
+        if (kind === "audio" && !isValidMimeType(mimeType, ALLOWED_AUDIO_MIMES)) {
           sendJson(req, res, 400, { error: "Unsupported voice memo audio format." });
           return;
         }
@@ -865,7 +934,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         const buffer = Buffer.from(dataBase64, "base64");
-        if (buffer.length === 0 || buffer.length > 15 * 1024 * 1024) {
+        if (buffer.length === 0 || buffer.length > MAX_ATTACHMENT_BYTES) {
           sendJson(req, res, 400, { error: "Attachment must be between 1 byte and 15 MB." });
           return;
         }
@@ -925,6 +994,10 @@ const server = http.createServer(async (req, res) => {
       // ATTACHMENTS: Serve or delete specific attachment
       if (pathname.startsWith("/api/attachments/")) {
         const attachmentId = pathname.slice("/api/attachments/".length).trim();
+        if (!isValidUUID(attachmentId)) {
+          sendJson(req, res, 400, { error: "Invalid attachment ID." });
+          return;
+        }
         const row = db
           .prepare(`SELECT * FROM attachments WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
           .get(attachmentId, session.user.id);
@@ -973,6 +1046,7 @@ const server = http.createServer(async (req, res) => {
                   "Accept-Ranges": "bytes",
                   "Content-Length": end - start + 1,
                   "Cache-Control": "private, max-age=31536000, immutable",
+                  "X-Content-Type-Options": "nosniff",
                   ...getCorsHeaders(req),
                 });
                 fs.createReadStream(row.storage_path, { start, end }).pipe(res);
@@ -985,6 +1059,7 @@ const server = http.createServer(async (req, res) => {
             "Content-Length": stat.size,
             "Accept-Ranges": "bytes",
             "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
             ...getCorsHeaders(req),
           });
           fs.createReadStream(row.storage_path).pipe(res);
@@ -1028,6 +1103,7 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(200, {
             "Content-Type": "text/markdown; charset=utf-8",
             "Content-Disposition": `attachment; filename="journal-export.md"`,
+            "X-Content-Type-Options": "nosniff",
             ...getCorsHeaders(req),
           });
           res.end(md);
@@ -1037,6 +1113,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
           "Content-Disposition": `attachment; filename="journal-export.json"`,
+          "X-Content-Type-Options": "nosniff",
           ...getCorsHeaders(req),
         });
         res.end(JSON.stringify({ exportedAt: new Date().toISOString(), entries }, null, 2));
