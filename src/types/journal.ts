@@ -5,6 +5,12 @@ export interface UserProfile {
   id: string;
   email: string;
   displayName: string;
+  bio: string | null;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  profileColor: string | null;
+  profileSongUrl: string | null;
+  topConnections: string[];
   hasPasscode: boolean;
   autoLockMinutes: number;
   themePreference: ThemePreference;
@@ -74,4 +80,16 @@ export interface ReflectionPrompt {
     | "Evening Wind-Down";
   text: string;
   hint: string;
+}
+
+export interface SavedLink {
+  id: string;
+  url: string;
+  title: string;
+  description: string;
+  sourcePlatform: string;
+  tags: string[];
+  status: "want" | "remember" | "got";
+  createdAt: number;
+  updatedAt: number;
 }

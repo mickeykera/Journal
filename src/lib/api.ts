@@ -2,6 +2,7 @@ import type {
   DeviceSession,
   JournalAttachment,
   JournalEntry,
+  SavedLink,
   ThemePreference,
   UserProfile,
 } from "../types/journal";
@@ -157,6 +158,52 @@ export async function apiUpdatePreferences(payload: {
   return request<{ user: UserProfile }>("/api/account/preferences", {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function apiUpdateProfile(payload: {
+  bio?: string | null;
+  avatarUrl?: string | null;
+  bannerUrl?: string | null;
+  profileColor?: string | null;
+  profileSongUrl?: string | null;
+  topConnections?: string[];
+}) {
+  return request<{ user: UserProfile }>("/api/account/profile", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiListSavedLinks(status?: string) {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request<{ links: SavedLink[] }>(`/api/saved-links${qs}`);
+}
+
+export async function apiCreateSavedLink(payload: {
+  url: string;
+  title?: string;
+  description?: string;
+  sourcePlatform?: string;
+  tags?: string[];
+  status?: "want" | "remember" | "got";
+}) {
+  return request<SavedLink>("/api/saved-links", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiUpdateSavedLink(linkId: string, payload: Partial<SavedLink>) {
+  return request<SavedLink>(`/api/saved-links/${encodeURIComponent(linkId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiDeleteSavedLink(linkId: string) {
+  return request<{ ok: boolean }>(`/api/saved-links/${encodeURIComponent(linkId)}`, {
+    method: "DELETE",
   });
 }
 

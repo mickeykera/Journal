@@ -2,22 +2,22 @@
 name: Journal
 description: A calm, iOS-inspired journaling sanctuary for talking through feelings, State of Mind check-ins, voice memos, and synced multi-device reflection.
 colors:
-  primary: "#4c3cd6"
-  primary-dark: "#5344de"
-  accent-text-light: "#4c3cd6"
-  accent-text-dark: "#a398ff"
-  accent-soft-light: "#ece9fc"
-  accent-soft-dark: "#28234a"
-  canvas-light: "#f4f3f8"
+  primary: "#2f6bff"
+  primary-dark: "#1d56e0"
+  accent-text-light: "#2f6bff"
+  accent-text-dark: "#2f6bff"
+  accent-soft-light: "#e8efff"
+  accent-soft-dark: "#e8efff"
+  canvas-light: "#ffffff"
   surface-light: "#ffffff"
-  surface-secondary-light: "#eceaf3"
-  canvas-dark: "#0e0d14"
-  surface-dark: "#191824"
-  surface-secondary-dark: "#222030"
-  ink-primary-light: "#17161f"
-  ink-secondary-light: "#565366"
-  ink-primary-dark: "#f4f3f8"
-  ink-secondary-dark: "#a9a6ba"
+  surface-secondary-light: "#eef1f8"
+  canvas-dark: "#ffffff"
+  surface-dark: "#ffffff"
+  surface-secondary-dark: "#eef1f8"
+  ink-primary-light: "#0a1730"
+  ink-secondary-light: "#3c4a63"
+  ink-primary-dark: "#0a1730"
+  ink-secondary-dark: "#3c4a63"
   danger-solid-light: "#c42b3b"
   danger-solid-dark: "#c72f3f"
 typography:
@@ -91,15 +91,15 @@ Journal pairs Apple iOS Journal’s calm material hierarchy with direct, low-fri
 A restrained lavender-tinted neutral architecture anchored by a single iOS-inspired indigo accent and a five-tier State of Mind spectrum.
 
 ### Primary
-- **Journal Indigo** (`#4c3cd6` light / `#5344de` dark fill, `#a398ff` dark text): Used for primary actions (`New Entry`, `Done`), active filter pills, streak indicators, and focus rings.
+- **Journal Indigo** (light fill `#2f6bff`, dark fill `#2f6bff`, dark text `#1c4fd8`): Used for primary actions (`New Entry`, `Done`), active filter pills, streak indicators, and focus rings.
 
 ### Secondary
 - **State of Mind Valence Spectrum** (five semantic pairs from Very Unpleasant slate-indigo through Neutral sage-teal to Very Pleasant marigold-coral): Always paired with an explicit valence label and organic `MoodBloom` SVG mark, never relying on color alone.
 
 ### Neutral
-- **Light Surfaces** (`#f4f3f8` canvas, `#ffffff` elevated card, `#eceaf3` secondary container)
-- **Dark Surfaces** (`#0e0d14` canvas, `#191824` elevated card, `#222030` secondary container)
-- **Ink** (`#17161f` / `#565366` light; `#f4f3f8` / `#a9a6ba` dark)
+- **Light Surfaces** (white canvas, `#ffffff` elevated card, `#eef1f8` secondary container)
+- **Dark Surfaces** (white canvas, `#ffffff` elevated card, `#eef1f8` secondary container)
+- **Ink** (`#0a1730` / `#3c4a63` light; `#f2f6ff` / `#b7c4e4` dark)
 
 ### Named Rules
 **The One Accent Rule.** Journal Indigo marks primary intent and active state only; cards, prompts, and insights remain calm neutrals or gentle soft tints.

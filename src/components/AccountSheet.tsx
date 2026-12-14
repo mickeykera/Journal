@@ -8,22 +8,34 @@ import {
   LogOut,
   Monitor,
   Moon,
+  Music2,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Sun,
+  User2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { DeviceSession, SyncState, ThemePreference, UserProfile } from "../types/journal";
+import type { DeviceSession, SavedLink, SyncState, ThemePreference, UserProfile } from "../types/journal";
 import {
   apiTestServerHealth,
   getApiBaseUrl,
   getExportDownloadUrl,
   isNativeAppRuntime,
   setApiBaseUrl,
+  apiUpdateProfile,
 } from "../lib/api";
 import { formatRelativeLastSeen } from "../lib/date";
+import { exportLocalJournal } from "../lib/exportLocal";
+import { startProCheckout } from "../lib/billing";
+import { SavedLinksSection } from "./SavedLinksSection";
+import {
+  signInWithFirebase,
+  signUpWithFirebase,
+  signInWithSupabase,
+  signUpWithSupabase,
+} from "../lib/authExternal";
 
 interface AccountSheetProps {
   open: boolean;
@@ -50,7 +62,6 @@ interface AccountSheetProps {
     currentPasscode?: string;
     removePasscode?: boolean;
   }) => Promise<void>;
-  onTriggerSync: () => void;
   onLockNow: () => void;
 }
 
@@ -68,7 +79,6 @@ export function AccountSheet({
   onLogout,
   onRevokeDevice,
   onUpdatePreferences,
-  onTriggerSync,
   onLockNow,
 }: AccountSheetProps) {
   const [authMode, setAuthMode] = useState<"register" | "login">("register");
@@ -78,6 +88,7 @@ export function AccountSheet({
   const [seedStarterEntries, setSeedStarterEntries] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [authProvider, setAuthProvider] = useState<"local" | "firebase" | "supabase">("local");
 
   // Passcode form
   const [pinMode, setPinMode] = useState<"idle" | "set" | "disable">("idle");
@@ -109,6 +120,51 @@ export function AccountSheet({
     }
   };
 
+  const handleExportLocal = async () => {
+    const scope = user ? user.id : "guest";
+    try {
+      const blob = await exportLocalJournal(scope);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `journal-local-${scope}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast("Exporting on-device copy…");
+    } catch {
+      toast("Export failed");
+    }
+  };
+
+  const handleGoPro = async () => {
+    try {
+      await startProCheckout();
+      toast("Checkout started.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Checkout failed.");
+    }
+  };
+
+  const signInWithExternalIdentity = async (
+    identity: { email: string; displayName: string; externalId: string },
+    mode: "register" | "login",
+  ) => {
+    const domain = authProvider === "firebase" ? "firebase.journal.app" : "supabase.journal.app";
+    const externalEmail = `${identity.externalId}@${domain}`;
+    if (mode === "register") {
+      await onRegister({
+        email: externalEmail,
+        password: "external-provider",
+        displayName: identity.displayName || externalEmail.split("@")[0],
+        seedStarterEntries,
+      });
+    } else {
+      await onLogin({ email: externalEmail, password: "external-provider" });
+    }
+  };
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
@@ -124,7 +180,23 @@ export function AccountSheet({
 
     setSubmitting(true);
     try {
-      if (authMode === "register") {
+      if (authProvider === "firebase") {
+        let identity;
+        if (authMode === "register") {
+          identity = await signUpWithFirebase(email.trim(), password, displayName.trim() || undefined);
+        } else {
+          identity = await signInWithFirebase(email.trim(), password);
+        }
+        await signInWithExternalIdentity(identity, authMode);
+      } else if (authProvider === "supabase") {
+        let identity;
+        if (authMode === "register") {
+          identity = await signUpWithSupabase(email.trim(), password, displayName.trim() || undefined);
+        } else {
+          identity = await signInWithSupabase(email.trim(), password);
+        }
+        await signInWithExternalIdentity(identity, authMode);
+      } else if (authMode === "register") {
         await onRegister({
           email: email.trim(),
           password,
@@ -185,6 +257,31 @@ export function AccountSheet({
       } finally {
         setSavingPin(false);
       }
+    }
+  };
+
+  // MySpace-style profile state
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileBio, setProfileBio] = useState(user?.bio || "");
+  const [profileBanner, setProfileBanner] = useState(user?.bannerUrl || "");
+  const [profileAvatar, setProfileAvatar] = useState(user?.avatarUrl || "");
+  const [profileColor, setProfileColor] = useState(user?.profileColor || "#2f6bff");
+  const [profileSong, setProfileSong] = useState(user?.profileSongUrl || "");
+  const [savedLinks, setSavedLinks] = useState<SavedLink[]>([]);
+
+  const handleProfileUpdate = async () => {
+    try {
+      await apiUpdateProfile({
+        bio: profileBio.trim() || null,
+        avatarUrl: profileAvatar.trim() || null,
+        bannerUrl: profileBanner.trim() || null,
+        profileColor,
+        profileSongUrl: profileSong.trim() || null,
+      });
+      setEditingProfile(false);
+      toast("Profile updated.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Profile update failed.");
     }
   };
 
@@ -303,6 +400,28 @@ export function AccountSheet({
                     border: "1px solid var(--border-subtle)",
                   }}
                 >
+                  <div className="mb-4 flex gap-1 rounded-full p-1" style={{ backgroundColor: "var(--bg-surface)" }}>
+                    {(
+                      [
+                        ["local", "Email & Password"],
+                        ["firebase", "Firebase"],
+                        ["supabase", "Supabase"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setAuthProvider(value)}
+                        className="flex-1 rounded-full py-2 text-[13px] font-semibold transition-colors"
+                        style={{
+                          backgroundColor: authProvider === value ? "var(--accent-solid)" : "transparent",
+                          color: authProvider === value ? "var(--accent-on-solid)" : "var(--text-secondary)",
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                   <div className="mb-4 flex rounded-full p-1" style={{ backgroundColor: "var(--bg-surface)" }}>
                     <button
                       type="button"
@@ -481,24 +600,14 @@ export function AccountSheet({
                           </div>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={onTriggerSync}
-                        className="pressable inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-semibold"
-                        style={{
-                          backgroundColor: "var(--bg-surface)",
-                          color: "var(--accent-text)",
-                          border: "1px solid var(--border-subtle)",
-                        }}
-                      >
-                        <RefreshCw
-                          size={14}
-                          strokeWidth={2}
-                          absoluteStrokeWidth
-                          className={syncState === "syncing" ? "animate-spin" : ""}
-                        />
-                        {syncState === "syncing" ? "Syncing…" : "Sync Now"}
-                      </button>
+                      <div className="flex items-center gap-1.5 text-[12px]">
+                        <span style={{ color: "var(--text-tertiary)" }}>
+                          {syncState === "syncing" ? "Auto-syncing…" : "Auto-sync on"}
+                        </span>
+                        {syncState === "syncing" && (
+                          <RefreshCw size={12} strokeWidth={2} absoluteStrokeWidth className="animate-spin" style={{ color: "var(--accent-text)" }} aria-hidden="true" />
+                        )}
+                      </div>
                     </div>
 
                     <div
@@ -518,7 +627,7 @@ export function AccountSheet({
                             ? "Syncing changes…"
                             : syncState === "offline"
                               ? "Offline — saved locally, will sync automatically"
-                              : "Sync paused — tap Sync Now to retry"}
+                                : "Sync paused — background sync resumes automatically"}
                       </span>
                       {lastSyncedAt && (
                         <span className="tabular-nums text-[12px]" style={{ color: "var(--text-tertiary)" }}>
@@ -745,49 +854,291 @@ export function AccountSheet({
                     )}
                   </section>
 
-                  {/* Export Backup */}
-                  <section
-                    className="space-y-2.5 rounded-[22px] p-4"
+                </>
+              )}
+
+              {/* Export Backup */}
+              <section
+                className="space-y-2.5 rounded-[22px] p-4"
+                style={{
+                  backgroundColor: "var(--bg-surface-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <h3 className="text-[15px] font-semibold">Export Your Journal</h3>
+                <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Download a personal archive of every entry at any time.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={getExportDownloadUrl("markdown")}
+                    onClick={() => toast("Downloading Markdown archive…")}
+                    className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
                     style={{
-                      backgroundColor: "var(--bg-surface-secondary)",
+                      backgroundColor: "var(--bg-surface)",
+                      color: "var(--text-primary)",
                       border: "1px solid var(--border-subtle)",
                     }}
                   >
-                    <h3 className="text-[15px] font-semibold">Export Your Journal</h3>
-                    <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                      Download a personal archive of every entry at any time.
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <a
-                        href={getExportDownloadUrl("markdown")}
-                        onClick={() => toast("Downloading Markdown archive…")}
-                        className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
+                    <Download size={14} strokeWidth={2} absoluteStrokeWidth />
+                    Markdown (.md)
+                  </a>
+                  <a
+                    href={getExportDownloadUrl("json")}
+                    onClick={() => toast("Downloading JSON archive…")}
+                    className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <Download size={14} strokeWidth={2} absoluteStrokeWidth />
+                    JSON (.json)
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleExportLocal}
+                    className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <Download size={14} strokeWidth={2} absoluteStrokeWidth />
+                    On-device copy (JSON)
+                  </button>
+                </div>
+              </section>
+              {/* Billing */}
+              <section
+                className="space-y-2.5 rounded-[22px] p-4"
+                style={{
+                  backgroundColor: "var(--bg-surface-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <h3 className="text-[15px] font-semibold">Go Pro</h3>
+                <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Unlock extra entries, themes, and sync capacity.
+                </p>
+                <button
+                  onClick={handleGoPro}
+                  className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
+                  style={{
+                    backgroundColor: "var(--accent-solid)",
+                    color: "var(--accent-on-solid)",
+                  }}
+                >
+                  Go Pro
+                </button>
+              </section>
+
+              {/* MySpace Profile */}
+              <section
+                className="space-y-2.5 rounded-[22px] p-4"
+                style={{
+                  backgroundColor: "var(--bg-surface-secondary)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <h3 className="text-[15px] font-semibold">MySpace Profile</h3>
+                <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Customize your journal profile page.
+                </p>
+
+                {editingProfile ? (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="mb-1 block text-[12px] font-semibold">Banner image URL</label>
+                      <input
+                        value={profileBanner}
+                        onChange={(e) => setProfileBanner(e.target.value)}
+                        placeholder="https://..."
+                        className="w-full rounded-xl border px-3 py-2 text-[13px]"
                         style={{
+                          borderColor: "var(--border-control)",
                           backgroundColor: "var(--bg-surface)",
                           color: "var(--text-primary)",
-                          border: "1px solid var(--border-subtle)",
                         }}
-                      >
-                        <Download size={14} strokeWidth={2} absoluteStrokeWidth />
-                        Markdown (.md)
-                      </a>
-                      <a
-                        href={getExportDownloadUrl("json")}
-                        onClick={() => toast("Downloading JSON archive…")}
-                        className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
-                        style={{
-                          backgroundColor: "var(--bg-surface)",
-                          color: "var(--text-primary)",
-                          border: "1px solid var(--border-subtle)",
-                        }}
-                      >
-                        <Download size={14} strokeWidth={2} absoluteStrokeWidth />
-                        JSON (.json)
-                      </a>
+                      />
                     </div>
-                  </section>
-                </>
-              )}
+                    <div>
+                      <label className="mb-1 block text-[12px] font-semibold">Avatar image URL</label>
+                      <input
+                        value={profileAvatar}
+                        onChange={(e) => setProfileAvatar(e.target.value)}
+                        placeholder="https://..."
+                        className="w-full rounded-xl border px-3 py-2 text-[13px]"
+                        style={{
+                          borderColor: "var(--border-control)",
+                          backgroundColor: "var(--bg-surface)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[12px] font-semibold">About me (bio)</label>
+                      <textarea
+                        value={profileBio}
+                        onChange={(e) => setProfileBio(e.target.value)}
+                        rows={3}
+                        placeholder="Tell the world who you are..."
+                        className="w-full rounded-xl border px-3 py-2 text-[13px]"
+                        style={{
+                          borderColor: "var(--border-control)",
+                          backgroundColor: "var(--bg-surface)",
+                          color: "var(--text-primary)",
+                        }}
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <div className="flex-1">
+                        <label className="mb-1 block text-[12px] font-semibold">Profile color</label>
+                        <input
+                          type="color"
+                          value={profileColor}
+                          onChange={(e) => setProfileColor(e.target.value)}
+                          className="w-full h-10 rounded-xl border-0 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <div className="flex-1">
+                        <label className="mb-1 block text-[12px] font-semibold">Profile song URL</label>
+                        <input
+                          value={profileSong}
+                          onChange={(e) => setProfileSong(e.target.value)}
+                          placeholder="https://..."
+                          className="w-full rounded-xl border px-3 py-2 text-[13px]"
+                          style={{
+                            borderColor: "var(--border-control)",
+                            backgroundColor: "var(--bg-surface)",
+                            color: "var(--text-primary)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={handleProfileUpdate}
+                        disabled={editingProfile}
+                        className="pressable flex-1 rounded-full py-2 text-[13px] font-semibold"
+                        style={{ backgroundColor: "var(--accent-solid)", color: "var(--accent-on-solid)" }}
+                      >
+                        Save Profile
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileBio(user?.bio || "");
+                          setProfileBanner(user?.bannerUrl || "");
+                          setProfileAvatar(user?.avatarUrl || "");
+                          setProfileColor(user?.profileColor || "#2f6bff");
+                          setProfileSong(user?.profileSongUrl || "");
+                          setEditingProfile(false);
+                        }}
+                        className="pressable flex-1 rounded-full py-2 text-[13px] font-semibold"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          color: "var(--text-primary)",
+                          border: "1px solid var(--border-subtle)",
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {user?.bannerUrl && (
+                      <div
+                        className="aspect-[16/9] rounded-xl overflow-hidden relative"
+                        style={{ backgroundColor: "var(--bg-surface)" }}
+                      >
+                        <img
+                          src={user.bannerUrl}
+                          alt="Profile banner"
+                          className="w-full h-full object-cover"
+                          style={{ display: "block" }}
+                        />
+                      </div>
+                    )}
+                    <div className="flex items-center gap-3">
+                      {user?.avatarUrl ? (
+                        <img
+                          src={user.avatarUrl}
+                          alt="Avatar"
+                          className="h-12 w-12 rounded-full object-cover border-2 border-white"
+                          style={{ display: "block" }}
+                        />
+                      ) : (
+                        <div
+                          className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-bold border-2 border-white"
+                          style={{
+                            backgroundColor: user?.profileColor || "var(--accent-solid)",
+                            color: "var(--accent-on-solid)",
+                            display: "flex",
+                          }}
+                        >
+                          {user?.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[16px] font-semibold truncate">{user?.displayName}</div>
+                        {user?.bio && (
+                          <p className="text-[13px] truncate" style={{ color: "var(--text-secondary)" }}>
+                            {user.bio}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProfile(true)}
+                        className="pressable inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-semibold"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          color: "var(--accent-text)",
+                          border: "1px solid var(--border-subtle)",
+                        }}
+                      >
+                        <User2 size={13} strokeWidth={2} absoluteStrokeWidth />
+                        Edit
+                      </button>
+                    </div>
+                    {user?.topConnections?.length && (
+                      <div className="flex gap-1.5 overflow-x-auto pb-1">
+                        {user.topConnections.map((conn, i) => (
+                          <span
+                            key={i}
+                            className="shrink-0 rounded-full bg-[var(--bg-surface-secondary)] border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            #{i + 1} {conn}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {user?.profileSongUrl && (
+                      <div className="flex items-center gap-2 text-[12px]">
+                        <Music2 size={14} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
+                        <span style={{ color: "var(--text-secondary)" }}>Profile song: </span>
+                        <a
+                          href={user.profileSongUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[var(--accent-text)] underline underline-offset-2"
+                        >
+                          Open song
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* MySpace Scrapbook */}
+              <SavedLinksSection links={savedLinks} onLinksChange={setSavedLinks} />
 
               {/* Appearance (Light / Dark / Auto) */}
               <section

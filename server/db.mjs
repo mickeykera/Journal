@@ -23,6 +23,12 @@ db.exec(`
     passcode_hash TEXT,
     auto_lock_minutes INTEGER NOT NULL DEFAULT 5,
     theme_preference TEXT NOT NULL DEFAULT 'system',
+    bio TEXT,
+    avatar_url TEXT,
+    banner_url TEXT,
+    profile_color TEXT,
+    profile_song_url TEXT,
+    top_connections_json TEXT DEFAULT '[]',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -81,6 +87,43 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_attachments_user_updated ON attachments(user_id, updated_at);
   CREATE INDEX IF NOT EXISTS idx_attachments_entry ON attachments(entry_id);
+
+  CREATE TABLE IF NOT EXISTS saved_links (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    source_platform TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'want',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_saved_links_user ON saved_links(user_id);
+  CREATE INDEX IF NOT EXISTS idx_saved_links_user_status ON saved_links(user_id, status);
 `);
+
+// Migration: add MySpace-style profile columns to existing databases
+const userColumns = db.prepare(`PRAGMA table_info(users)`).all().map((r) => r.name);
+if (!userColumns.includes('bio')) {
+  db.exec(`ALTER TABLE users ADD COLUMN bio TEXT`);
+}
+if (!userColumns.includes('avatar_url')) {
+  db.exec(`ALTER TABLE users ADD COLUMN avatar_url TEXT`);
+}
+if (!userColumns.includes('banner_url')) {
+  db.exec(`ALTER TABLE users ADD COLUMN banner_url TEXT`);
+}
+if (!userColumns.includes('profile_color')) {
+  db.exec(`ALTER TABLE users ADD COLUMN profile_color TEXT`);
+}
+if (!userColumns.includes('profile_song_url')) {
+  db.exec(`ALTER TABLE users ADD COLUMN profile_song_url TEXT`);
+}
+if (!userColumns.includes('top_connections_json')) {
+  db.exec(`ALTER TABLE users ADD COLUMN top_connections_json TEXT DEFAULT '[]'`);
+}
 
 export { DATA_DIR, UPLOADS_DIR, DB_PATH };

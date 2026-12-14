@@ -4,8 +4,8 @@
   "description": "Private iOS-inspired journal for feelings, reflections, voice memos, and State of Mind check-ins.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0E0D14",
-  "theme_color": "#5243D6",
+  "background_color": "#ffffff",
+  "theme_color": "#2f6bff",
   "icons": [
     {
       "src": "/icon.svg",

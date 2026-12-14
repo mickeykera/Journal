@@ -225,9 +225,38 @@ jobs:
           path: build-artifacts/ios/*.ipa
           retention-days: 30
 
+  build-windows-exe:
+    name: Build Windows EXE
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and build web bundle
+        run: npm run typecheck && npm run build
+
+      - name: Package Windows executable with electron-builder
+        run: npx electron-builder --win
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Journal-Windows-EXE
+          path: release/*.exe
+          retention-days: 30
+
   release:
     name: Attach APK & IPA to GitHub Release
-    needs: [build-android, build-ios]
+    needs: [build-android, build-ios, build-windows-exe]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -241,6 +270,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: Journal-iOS-IPA
+          path: release-assets
+
+      - name: Download Windows EXE
+        uses: actions/download-artifact@v4
+        with:
+          name: Journal-Windows-EXE
           path: release-assets
 
       - name: Publish GitHub Release

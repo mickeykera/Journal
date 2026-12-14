@@ -42,10 +42,10 @@ export function applyThemeWithSuppression(pref: ThemePreference): "light" | "dar
   const darkMeta = document.querySelector('meta[name="theme-color"][media*="dark"]');
   if (lightMeta && darkMeta) {
     if (pref === "system") {
-      lightMeta.setAttribute("content", "#F4F3F8");
-      darkMeta.setAttribute("content", "#0E0D14");
+      lightMeta.setAttribute("content", "#ffffff");
+      darkMeta.setAttribute("content", "#ffffff");
     } else {
-      const activeColor = resolved === "dark" ? "#0E0D14" : "#F4F3F8";
+      const activeColor = "#ffffff";
       lightMeta.setAttribute("content", activeColor);
       darkMeta.setAttribute("content", activeColor);
     }

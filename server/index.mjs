@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { Stripe } from "stripe";
 import { db, UPLOADS_DIR } from "./db.mjs";
 import {
   createSession,
@@ -271,6 +272,33 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // BILLING: Create a Stripe Checkout session for the Pro plan
+    if (pathname === "/api/billing/checkout" && method === "POST") {
+      const stripeKey = process.env.STRIPE_SECRET_KEY;
+      if (!stripeKey) {
+        sendJson(req, res, 503, { error: "Stripe is not configured on the server." });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const origin = `${req.headers["x-forwarded-proto"] || "http"}://${req.headers.host || "localhost:3001"}`;
+      try {
+        const stripe = new Stripe(stripeKey);
+        const priceId = process.env.STRIPE_PRO_PRICE_ID || "price_1Jxxxxxxx";
+        const session = await stripe.checkout.sessions.create({
+          mode: "payment",
+          line_items: [{ price: priceId, quantity: 1 }],
+          success_url: `${origin}/?billing=success`,
+          cancel_url: `${origin}/?billing=cancelled`,
+          metadata: { plan: "pro" },
+        });
+        sendJson(req, res, 200, { clientSecret: session.client_secret });
+        return;
+      } catch (err) {
+        sendJson(req, res, 500, { error: err instanceof Error ? err.message : "Checkout session failed" });
+        return;
+      }
+    }
+
     // AUTH: Register
     if (pathname === "/api/auth/register" && method === "POST") {
       const body = await readJsonBody(req);
@@ -378,8 +406,9 @@ const server = http.createServer(async (req, res) => {
 
       // AUTH: Me
       if (pathname === "/api/auth/me" && method === "GET") {
+        const userRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(session.user.id);
         sendJson(req, res, 200, {
-          user: session.user,
+          user: serializeUser(userRow),
           devices: listUserDevices(session.user.id, session.token),
         });
         return;
@@ -436,6 +465,162 @@ const server = http.createServer(async (req, res) => {
         const userPayload = serializeUser(updatedRow);
         broadcastToUser(session.user.id, "sync", { reason: "preferences", serverTime: now }, session.token);
         sendJson(req, res, 200, { user: userPayload });
+        return;
+      }
+
+      // ACCOUNT: Update MySpace-style profile
+      if (pathname === "/api/account/profile" && method === "PATCH") {
+        const body = await readJsonBody(req);
+        const now = Date.now();
+        const bio = typeof body.bio === "string" ? body.bio.trim().slice(0, 500) : null;
+        const avatarUrl = typeof body.avatarUrl === "string" ? body.avatarUrl.trim().slice(0, 500) || null : null;
+        const bannerUrl = typeof body.bannerUrl === "string" ? body.bannerUrl.trim().slice(0, 500) || null : null;
+        const profileColor =
+          typeof body.profileColor === "string" && /^#[0-9A-Fa-f]{6}$/.test(body.profileColor)
+            ? body.profileColor
+            : null;
+        const profileSongUrl =
+          typeof body.profileSongUrl === "string" ? body.profileSongUrl.trim().slice(0, 500) || null : null;
+        const topConnections = Array.isArray(body.topConnections)
+          ? body.topConnections.slice(0, 8).map((c) => String(c).trim()).filter(Boolean)
+          : [];
+
+        db.prepare(
+          `UPDATE users
+           SET bio = ?, avatar_url = ?, banner_url = ?, profile_color = ?, profile_song_url = ?,
+               top_connections_json = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(
+          bio,
+          avatarUrl,
+          bannerUrl,
+          profileColor,
+          profileSongUrl,
+          JSON.stringify(topConnections),
+          now,
+          session.user.id
+        );
+
+        const updatedRow = db.prepare(`SELECT * FROM users WHERE id = ?`).get(session.user.id);
+        const userPayload = serializeUser(updatedRow);
+        broadcastToUser(session.user.id, "sync", { reason: "profile", serverTime: now }, session.token);
+        sendJson(req, res, 200, { user: userPayload });
+        return;
+      }
+
+      // SAVED LINKS: List user's scrapbook links
+      if (pathname === "/api/saved-links" && method === "GET") {
+        const status = urlObj.searchParams.get("status") || null;
+        const rows = status
+          ? db.prepare(`SELECT * FROM saved_links WHERE user_id = ? AND status = ? ORDER BY created_at DESC`).all(session.user.id, status)
+          : db.prepare(`SELECT * FROM saved_links WHERE user_id = ? ORDER BY created_at DESC`).all(session.user.id);
+        sendJson(req, res, 200, {
+          links: rows.map((r) => ({
+            id: r.id,
+            url: r.url,
+            title: r.title,
+            description: r.description,
+            sourcePlatform: r.source_platform,
+            tags: r.tags_json ? JSON.parse(r.tags_json) : [],
+            status: r.status,
+            createdAt: r.created_at,
+            updatedAt: r.updated_at,
+          })),
+        });
+        return;
+      }
+
+      // SAVED LINKS: Create a new link
+      if (pathname === "/api/saved-links" && method === "POST") {
+        const body = await readJsonBody(req);
+        const now = Date.now();
+        const id = crypto.randomUUID();
+        const url = String(body.url || "").trim();
+        const title = String(body.title || "").trim().slice(0, 200);
+        const description = String(body.description || "").trim().slice(0, 1000);
+        const sourcePlatform = String(body.sourcePlatform || "").trim().slice(0, 50);
+        const tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String).filter(Boolean) : [];
+        const status = ["want", "remember", "got"].includes(body.status) ? body.status : "want";
+        if (!url) {
+          sendJson(req, res, 400, { error: "A URL is required." });
+          return;
+        }
+        db.prepare(
+          `INSERT INTO saved_links (id, user_id, url, title, description, source_platform, tags_json, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(id, session.user.id, url, title, description, sourcePlatform, JSON.stringify(tags), status, now, now);
+        sendJson(req, res, 201, {
+          id,
+          url,
+          title,
+          description,
+          sourcePlatform,
+          tags,
+          status,
+          createdAt: now,
+          updatedAt: now,
+        });
+        return;
+      }
+
+      // SAVED LINKS: Update a link
+      if (pathname.startsWith("/api/saved-links/") && method === "PATCH") {
+        const linkId = pathname.split("/").pop();
+        if (!linkId) {
+          sendJson(req, res, 400, { error: "Link ID required." });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const now = Date.now();
+        const fields = [];
+        const params = [];
+        if (typeof body.title === "string") { fields.push("title = ?"); params.push(body.title.trim().slice(0, 200)); }
+        if (typeof body.description === "string") { fields.push("description = ?"); params.push(body.description.trim().slice(0, 1000)); }
+        if (typeof body.sourcePlatform === "string") { fields.push("source_platform = ?"); params.push(body.sourcePlatform.trim().slice(0, 50)); }
+        if (Array.isArray(body.tags)) { fields.push("tags_json = ?"); params.push(JSON.stringify(body.tags.slice(0, 10))); }
+        if (["want", "remember", "got"].includes(body.status)) { fields.push("status = ?"); params.push(body.status); }
+        if (typeof body.url === "string") { fields.push("url = ?"); params.push(body.url.trim()); }
+        if (fields.length === 0) {
+          sendJson(req, res, 400, { error: "Nothing to update." });
+          return;
+        }
+        fields.push("updated_at = ?");
+        params.push(now);
+        params.push(linkId);
+        params.push(session.user.id);
+        const resul = db.prepare(`UPDATE saved_links SET ${fields.join(", ")} WHERE id = ? AND user_id = ?`).run(...params);
+        if (resul.changes === 0) {
+          sendJson(req, res, 404, { error: "Link not found." });
+          return;
+        }
+        const row = db.prepare(`SELECT * FROM saved_links WHERE id = ?`).get(linkId);
+        sendJson(req, res, 200, {
+          id: row.id,
+          url: row.url,
+          title: row.title,
+          description: row.description,
+          sourcePlatform: row.source_platform,
+          tags: row.tags_json ? JSON.parse(row.tags_json) : [],
+          status: row.status,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        });
+        return;
+      }
+
+      // SAVED LINKS: Delete a link
+      if (pathname.startsWith("/api/saved-links/") && method === "DELETE") {
+        const linkId = pathname.split("/").pop();
+        if (!linkId) {
+          sendJson(req, res, 400, { error: "Link ID required." });
+          return;
+        }
+        const result = db.prepare(`DELETE FROM saved_links WHERE id = ? AND user_id = ?`).run(linkId, session.user.id);
+        if (result.changes === 0) {
+          sendJson(req, res, 404, { error: "Link not found." });
+          return;
+        }
+        sendJson(req, res, 200, { ok: true });
         return;
       }
 

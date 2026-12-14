@@ -235,7 +235,7 @@ export function useJournalStore() {
     };
   }, [loadLocalScope, syncWithServer]);
 
-  // Live SSE sync stream + online/visibility sync
+  // Live SSE sync stream + online/visibility sync + automatic background sync
   useEffect(() => {
     if (!user) return;
     const streamUrl = getSyncStreamUrl();
@@ -261,10 +261,18 @@ export function useJournalStore() {
       }
     };
 
+    // Auto-sync every 60 seconds in the background (no manual tap needed)
+    const autoSyncInterval = setInterval(() => {
+      if (navigator.onLine && document.visibilityState !== "hidden") {
+        syncWithServer(user, false);
+      }
+    }, 60_000);
+
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
+      clearInterval(autoSyncInterval);
       es.close();
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibility);

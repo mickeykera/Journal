@@ -9,6 +9,7 @@ import {
   CloudOff,
   Flame,
   Lock,
+  Music2,
   PenLine,
   Plus,
   Search,
@@ -299,6 +300,66 @@ export function App() {
               </div>
             </div>
           </header>
+
+          {store.user && (
+            <section
+              className="relative aspect-[16/9] overflow-hidden rounded-[24px] border border-[var(--border-subtle)] shadow-[var(--shadow-floating)] mb-5"
+              style={{ backgroundColor: "var(--bg-surface-secondary)" }}
+            >
+              {store.user.bannerUrl && (
+                <img
+                  src={store.user.bannerUrl}
+                  alt="Profile banner"
+                  className="w-full h-full object-cover"
+                  style={{ display: "block" }}
+                />
+              )}
+              <div className="absolute inset-0 flex items-end p-5">
+                <div className="flex items-center gap-3">
+                  {store.user.avatarUrl ? (
+                    <img
+                      src={store.user.avatarUrl}
+                      alt="Avatar"
+                      className="h-14 w-14 rounded-full object-cover border-3 border-white"
+                      style={{ display: "block" }}
+                    />
+                  ) : (
+                    <div
+                      className="flex h-14 w-14 items-center justify-center rounded-full text-[24px] font-bold border-3 border-white"
+                      style={{
+                        backgroundColor: store.user.profileColor || "var(--accent-solid)",
+                        color: "var(--accent-on-solid)",
+                        display: "flex",
+                      }}
+                    >
+                      {store.user.displayName.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <h1 className="text-[20px] font-bold tracking-tight leading-none">{store.user.displayName}</h1>
+                    {store.user.bio && (
+                      <p className="text-[13px] mt-1" style={{ color: "var(--text-secondary)" }}>
+                        {store.user.bio}
+                      </p>
+                    )}
+                  </div>
+                  {store.user.profileSongUrl && (
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <Music2 size={13} strokeWidth={2} absoluteStrokeWidth aria-hidden="true" />
+                      <a
+                        href={store.user.profileSongUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[var(--accent-text)] underline underline-offset-2"
+                      >
+                        Profile song
+                      </a>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Main Workspace */}
           <main id="main" tabIndex={-1} className="mx-auto max-w-3xl px-4 pb-32 pt-5 sm:px-6 sm:pt-7">
@@ -734,7 +795,6 @@ export function App() {
           onLogout={store.logoutAccount}
           onRevokeDevice={store.revokeDevice}
           onUpdatePreferences={store.updateAccountPreferences}
-          onTriggerSync={store.triggerSync}
           onLockNow={() => store.setIsLocked(true)}
         />
       </Drawer.Provider>
