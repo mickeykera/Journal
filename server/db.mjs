@@ -30,6 +30,10 @@ db.exec(`
     profile_song_url TEXT,
     top_connections_json TEXT DEFAULT '[]',
     is_pro INTEGER NOT NULL DEFAULT 0,
+    plan_type TEXT DEFAULT 'free',
+    subscription_status TEXT DEFAULT 'active',
+    stripe_customer_id TEXT,
+    subscription_current_period_end INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -128,6 +132,18 @@ if (!userColumns.includes('top_connections_json')) {
 }
 if (!userColumns.includes('is_pro')) {
   db.exec(`ALTER TABLE users ADD COLUMN is_pro INTEGER NOT NULL DEFAULT 0`);
+}
+if (!userColumns.includes('plan_type')) {
+  db.exec(`ALTER TABLE users ADD COLUMN plan_type TEXT DEFAULT 'free'`);
+}
+if (!userColumns.includes('subscription_status')) {
+  db.exec(`ALTER TABLE users ADD COLUMN subscription_status TEXT DEFAULT 'active'`);
+}
+if (!userColumns.includes('stripe_customer_id')) {
+  db.exec(`ALTER TABLE users ADD COLUMN stripe_customer_id TEXT`);
+}
+if (!userColumns.includes('subscription_current_period_end')) {
+  db.exec(`ALTER TABLE users ADD COLUMN subscription_current_period_end INTEGER`);
 }
 
 export { DATA_DIR, UPLOADS_DIR, DB_PATH };

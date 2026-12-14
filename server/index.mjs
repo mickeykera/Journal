@@ -329,7 +329,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // BILLING: Create a Stripe Checkout session for the Pro plan
+    // BILLING: Create a Stripe Checkout session for Pro subscription
     if (pathname === "/api/billing/checkout" && method === "POST") {
       const stripeKey = process.env.STRIPE_SECRET_KEY;
       if (!stripeKey) {
@@ -337,25 +337,98 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await readJsonBody(req);
+      const plan = String(body.plan || "pro");
       const origin = IS_PRODUCTION
         ? `https://${req.headers.host || "localhost"}`
         : `http://${req.headers.host || "localhost:3001"}`;
+
+      const priceIds = {
+        monthly: process.env.STRIPE_PRO_MONTHLY_PRICE_ID || "price_pro_monthly",
+        annual: process.env.STRIPE_PRO_ANNUAL_PRICE_ID || "price_pro_annual",
+        lifetime: process.env.STRIPE_PRO_LIFETIME_PRICE_ID || "price_pro_lifetime",
+      };
+      const priceId = priceIds[plan];
+      if (!priceId) {
+        sendJson(req, res, 400, { error: "Invalid plan." });
+        return;
+      }
+
+      const isSubscription = plan !== "lifetime";
+      const mode = isSubscription ? "subscription" : "payment";
+
       try {
         const stripe = new Stripe(stripeKey);
-        const priceId = process.env.STRIPE_PRO_PRICE_ID || "price_1Jxxxxxxx";
         const session = await stripe.checkout.sessions.create({
-          mode: "payment",
+          mode,
           line_items: [{ price: priceId, quantity: 1 }],
-          success_url: `${origin}/?billing=success`,
+          success_url: `${origin}/?billing=success&plan=${encodeURIComponent(plan)}`,
           cancel_url: `${origin}/?billing=cancelled`,
-          metadata: { plan: "pro" },
+          metadata: { plan, userId: session.user.id },
+          client_reference_id: session.user.id,
         });
-        sendJson(req, res, 200, { clientSecret: session.client_secret });
+        sendJson(req, res, 200, { clientSecret: session.client_secret, url: session.url });
         return;
       } catch (err) {
         sendJson(req, res, 500, { error: "Checkout session failed." });
         return;
       }
+    }
+
+    // BILLING: Stripe webhook for subscription events
+    if (pathname === "/api/billing/webhook" && method === "POST") {
+      const stripeKey = process.env.STRIPE_SECRET_KEY;
+      const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+      if (!stripeKey || !webhookSecret) {
+        sendJson(req, res, 503, { error: "Stripe webhook not configured." });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const eventType = body.type || "";
+      const data = body.data?.object || {};
+
+      if (eventType === "checkout.session.completed") {
+        const plan = data.metadata?.plan || "pro";
+        const userId = data.client_reference_id || data.metadata?.userId;
+        if (userId) {
+          const isPro = plan !== "free";
+          const planType = plan === "lifetime" ? "lifetime" : plan;
+          const now = Date.now();
+          let periodEnd = null;
+          if (plan === "monthly") periodEnd = now + 30 * 86_400_000;
+          if (plan === "annual") periodEnd = now + 365 * 86_400_000;
+          if (plan === "lifetime") periodEnd = now + 100 * 365 * 86_400_000;
+
+          db.prepare(
+            `UPDATE users SET is_pro = ?, plan_type = ?, subscription_status = 'active', subscription_current_period_end = ? WHERE id = ?`
+          ).run(isPro ? 1 : 0, planType, periodEnd, userId);
+        }
+      }
+      sendJson(req, res, 200, { received: true });
+      return;
+    }
+
+    // BILLING: Confirm subscription status for client
+    if (pathname === "/api/billing/confirm" && method === "GET") {
+      const plan = String(urlObj.searchParams.get("plan") || "");
+      const userId = session.user.id;
+      if (plan) {
+        const isPro = plan !== "free";
+        const planType = plan === "lifetime" ? "lifetime" : plan;
+        const now = Date.now();
+        let periodEnd = null;
+        if (plan === "monthly") periodEnd = now + 30 * 86_400_000;
+        if (plan === "annual") periodEnd = now + 365 * 86_400_000;
+        if (plan === "lifetime") periodEnd = now + 100 * 365 * 86_400_000;
+
+        db.prepare(
+          `UPDATE users SET is_pro = ?, plan_type = ?, subscription_status = 'active', subscription_current_period_end = ? WHERE id = ?`
+        ).run(isPro ? 1 : 0, planType, periodEnd, userId);
+        const row = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+        sendJson(req, res, 200, { user: serializeUser(row), ok: true });
+        return;
+      }
+      sendJson(req, res, 400, { error: "No plan specified." });
+      return;
     }
 
     // AUTH: Register

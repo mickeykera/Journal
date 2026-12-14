@@ -29,7 +29,6 @@ import {
 import { isSafeUrl, sanitizeUrl } from "../lib/security";
 import { formatRelativeLastSeen } from "../lib/date";
 import { exportLocalJournal } from "../lib/exportLocal";
-import { startProCheckout } from "../lib/billing";
 import { SavedLinksSection } from "./SavedLinksSection";
 import {
   signInWithFirebase,
@@ -64,6 +63,7 @@ interface AccountSheetProps {
     removePasscode?: boolean;
   }) => Promise<void>;
   onLockNow: () => void;
+  onUpgrade: () => void;
 }
 
 export function AccountSheet({
@@ -81,6 +81,7 @@ export function AccountSheet({
   onRevokeDevice,
   onUpdatePreferences,
   onLockNow,
+  onUpgrade,
 }: AccountSheetProps) {
   const [authMode, setAuthMode] = useState<"register" | "login">("register");
   const [email, setEmail] = useState("");
@@ -136,15 +137,6 @@ export function AccountSheet({
       toast("Exporting on-device copy…");
     } catch {
       toast("Export failed");
-    }
-  };
-
-  const handleGoPro = async () => {
-    try {
-      await startProCheckout();
-      toast("Checkout started.");
-    } catch (e) {
-      toast(e instanceof Error ? e.message : "Checkout failed.");
     }
   };
 
@@ -925,7 +917,7 @@ export function AccountSheet({
                   Unlock extra entries, themes, sync capacity, and the AI Confidant to talk things through.
                 </p>
                 <button
-                  onClick={handleGoPro}
+                  onClick={onUpgrade}
                   className="pressable inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[13.5px] font-semibold"
                   style={{
                     backgroundColor: "var(--accent-solid)",

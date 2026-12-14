@@ -12,6 +12,10 @@ export interface UserProfile {
   profileSongUrl: string | null;
   topConnections: string[];
   isPro: boolean;
+  planType: string;
+  subscriptionStatus: string;
+  stripeCustomerId: string | null;
+  subscriptionCurrentPeriodEnd: number | null;
   hasPasscode: boolean;
   autoLockMinutes: number;
   themePreference: ThemePreference;

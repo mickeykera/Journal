@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Drawer } from "@base-ui/react/drawer";
 import { MotionConfig } from "motion/react";
 import { Toaster } from "sonner";
-import { toast } from "sonner";
 import {
   BarChart3,
   Bookmark,
@@ -32,6 +31,7 @@ import { InsightsSheet } from "./components/InsightsSheet";
 import { AccountSheet } from "./components/AccountSheet";
 import { ReflectionsDrawer } from "./components/ReflectionsDrawer";
 import { AIConfidantSheet } from "./components/AIConfidantSheet";
+import { ProSubscriptionModal } from "./components/ProSubscriptionModal";
 import { PasscodeLockScreen } from "./components/PasscodeLockScreen";
 
 const FILTERS: { value: EntryFilter; label: string }[] = [
@@ -57,6 +57,7 @@ export function App() {
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [reflectionsOpen, setReflectionsOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [proModalOpen, setProModalOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
 
   const resolvedTheme = resolveTheme(store.themePref);
@@ -285,7 +286,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     if (!store.user?.isPro) {
-                      toast.error("AI Confidant is a Pro feature. Upgrade to unlock.");
+                      setProModalOpen(true);
                       return;
                     }
                     setAiOpen(true);
@@ -818,11 +819,17 @@ export function App() {
           onRevokeDevice={store.revokeDevice}
           onUpdatePreferences={store.updateAccountPreferences}
           onLockNow={() => store.setIsLocked(true)}
+          onUpgrade={() => setProModalOpen(true)}
         />
 
         <AIConfidantSheet
           open={aiOpen}
           onClose={() => setAiOpen(false)}
+        />
+
+        <ProSubscriptionModal
+          open={proModalOpen}
+          onClose={() => setProModalOpen(false)}
         />
       </Drawer.Provider>
     </MotionConfig>
