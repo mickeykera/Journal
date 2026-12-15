@@ -303,6 +303,7 @@ button,
   align-items: flex-end;
   justify-content: center;
   padding-top: max(12px, env(safe-area-inset-top));
+  padding-bottom: env(safe-area-inset-bottom);
   pointer-events: none;
 }
 
@@ -310,7 +311,7 @@ button,
   pointer-events: auto;
   width: 100%;
   max-width: 720px;
-  max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+  max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - env(safe-area-inset-bottom));
   background-color: var(--bg-surface);
   border-top-left-radius: 26px;
   border-top-right-radius: 26px;
