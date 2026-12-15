@@ -127,7 +127,7 @@ export function ProSubscriptionModal({ open, onClose }: ProSubscriptionModalProp
                 </button>
               </header>
 
-              <div className="drawer-scroll flex-1 px-5 py-5 sm:px-6 sm:py-6" data-base-ui-swipe-ignore="">
+              <div className="drawer-scroll flex-1 min-h-0 px-5 py-5 sm:px-6 sm:py-6" data-base-ui-swipe-ignore="">
                 <div className="space-y-5">
                   {/* Current plan notice */}
                   <div
