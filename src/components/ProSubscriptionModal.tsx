@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Drawer } from "@base-ui/react/drawer";
 import {
   ArrowRight,
-  Check,
   Crown,
   Sparkles,
   X,
@@ -16,22 +15,14 @@ interface ProSubscriptionModalProps {
   onClose: () => void;
 }
 
-const PRO_FEATURES = [
-  "AI Confidant — talk things through anytime",
-  "Cross-device sync across all your devices",
-  "Unlimited journal entries and attachments",
-  "Advanced insights and streak tracking",
-  "Priority customer support",
-];
-
 interface Plan {
   id: "free" | "monthly" | "annual" | "lifetime";
   name: string;
-  price: string;
-  period: string;
+  monthlyPrice: number;
+  annualPrice: number;
+  lifetimePrice: number;
   description: string;
   featured?: boolean;
-  proOnly?: boolean;
   buttonLabel: string;
   stripePlan: BillingPlan | null;
 }
@@ -40,45 +31,59 @@ const PLANS: Plan[] = [
   {
     id: "free",
     name: "Free",
-    price: "$0",
-    period: "/month",
+    monthlyPrice: 0,
+    annualPrice: 0,
+    lifetimePrice: 0,
     description: "For casual journaling on a single device.",
-    buttonLabel: "Already on Free",
+    buttonLabel: "Current Plan",
     stripePlan: null,
   },
   {
     id: "monthly",
-    name: "Pro Monthly",
-    price: "$5",
-    period: "/month",
-    description: "Flexible Pro access, cancel anytime.",
-    buttonLabel: "Choose Monthly",
-    stripePlan: "monthly",
-  },
-  {
-    id: "annual",
-    name: "Pro Annual",
-    price: "$40",
-    period: "/year",
-    description: "Best value — save ~33% vs monthly.",
+    name: "Pro",
+    monthlyPrice: 5,
+    annualPrice: 40,
+    lifetimePrice: 60,
+    description: "Full access to all Pro features.",
     featured: true,
-    buttonLabel: "Choose Annual",
-    stripePlan: "annual",
-  },
-  {
-    id: "lifetime",
-    name: "Pro Lifetime",
-    price: "$60",
-    period: "one-time",
-    description: "Pay once, keep Pro forever.",
-    buttonLabel: "Choose Lifetime",
-    stripePlan: "lifetime",
+    buttonLabel: "Choose Pro",
+    stripePlan: "monthly",
   },
 ];
 
+const BILLING_PERIODS = ["monthly", "annual"] as const;
+
 export function ProSubscriptionModal({ open, onClose }: ProSubscriptionModalProps) {
   const [selectedPlan, setSelectedPlan] = useState<Plan["id"]>("monthly");
+  const [billingPeriod, setBillingPeriod] = useState<"monthly" | "annual">("monthly");
   const [processing, setProcessing] = useState(false);
+
+  const getPlanPrice = (plan: Plan, period: "monthly" | "annual") => {
+    if (plan.id === "free") return { price: "$0", period: "/month" };
+    if (period === "monthly") return { price: `$${plan.monthlyPrice}`, period: "/month" };
+    return { price: `$${plan.annualPrice}`, period: "/year" };
+  };
+
+  const handleSubscribe = (plan: Plan) => {
+    if (plan.id === "free") {
+      toast.info("You're already on the Free plan.");
+      return;
+    }
+    setProcessing(true);
+    const stripePlan = billingPeriod === "monthly" ? "monthly" : "annual";
+    startProCheckout(stripePlan).catch((err: any) => {
+      setProcessing(false);
+      toast.error(err?.message || "Checkout failed.");
+    });
+  };
+
+  const handleLifetimeSubscribe = () => {
+    setProcessing(true);
+    startProCheckout("lifetime").catch((err: any) => {
+      setProcessing(false);
+      toast.error(err?.message || "Checkout failed.");
+    });
+  };
 
   return (
     <>
@@ -93,7 +98,7 @@ export function ProSubscriptionModal({ open, onClose }: ProSubscriptionModalProp
           <Drawer.Backdrop className="drawer-backdrop" />
           <Drawer.Viewport className="drawer-viewport">
             <Drawer.Popup
-              className="drawer-popup w-full max-w-2xl md:max-w-[600px]"
+              className="drawer-popup w-full max-w-4xl"
               aria-label="Choose your plan"
             >
               {/* Drag indicator */}
@@ -148,31 +153,76 @@ export function ProSubscriptionModal({ open, onClose }: ProSubscriptionModalProp
                     </p>
                   </div>
 
-                  {/* Plan cards */}
-                  <div className="space-y-3">
+                  {/* Billing period toggle */}
+                  <div className="flex items-center justify-center gap-3">
+                    <span className="text-[13px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      Billing
+                    </span>
+                    <div className="flex h-9 rounded-full bg-surface-secondary p-0.5" style={{ border: "1px solid var(--border-subtle)" }}>
+                      {BILLING_PERIODS.map((period) => (
+                        <button
+                          key={period}
+                          type="button"
+                          onClick={() => setBillingPeriod(period)}
+                          aria-pressed={billingPeriod === period}
+                          className={`pressable flex items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-semibold transition-all ${
+                            billingPeriod === period
+                              ? "bg-accent-solid text-accent-on-solid shadow-sm"
+                              : "text-secondary hover:text-primary"
+                          }`}
+                        >
+                          {period === "monthly" ? "Monthly" : "Annual"}
+                          {period === "annual" && (
+                            <span className="text-[10px] font-bold uppercase" style={{ color: "var(--accent-on-solid)" }}>
+                              Save 33%
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Plan cards - horizontal */}
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {PLANS.map((plan) => {
                       const isSelected = selectedPlan === plan.id;
                       const isFree = plan.id === "free";
+                      const { price, period } = getPlanPrice(plan, billingPeriod);
+                      const savings = plan.id === "monthly" && billingPeriod === "annual"
+                        ? Math.round((1 - plan.annualPrice / (plan.monthlyPrice * 12)) * 100)
+                        : 0;
+
                       return (
                         <button
                           key={plan.id}
                           type="button"
                           onClick={() => setSelectedPlan(plan.id)}
                           aria-pressed={isSelected}
-                          className={`flex flex-col gap-3 rounded-[22px] p-4 transition-all ${
+                          className={`flex flex-col gap-3 rounded-[22px] p-4 transition-all relative ${
                             isSelected
                               ? "ring-2 ring-offset-1 ring-accent-solid bg-accent-soft/10 border border-accent-solid"
                               : "bg-surface-secondary border border-border-subtle hover:border-accent-soft/50"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-3">
+                          {plan.featured && (
+                            <div className="absolute -top-2 left-1/2 -translate-x-1/2">
+                              <span className="flex items-center gap-1 rounded-full px-2 py-0.5" style={{ backgroundColor: "var(--accent-solid)" }}>
+                                <Sparkles size={10} strokeWidth={2} absoluteStrokeWidth style={{ color: "var(--accent-on-solid)" }} />
+                                <span className="text-[10px] font-bold" style={{ color: "var(--accent-on-solid)" }}>
+                                  Popular
+                                </span>
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-3 pt-4">
                             <div>
                               <div className="flex items-baseline gap-1">
-                                <span className="text-[24px] font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
-                                  {plan.price}
+                                <span className="text-[28px] font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
+                                  {price}
                                 </span>
                                 <span className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-                                  {plan.period}
+                                  {period}
                                 </span>
                               </div>
                               <div className="mt-1 text-[16px] font-semibold" style={{ color: "var(--text-primary)" }}>
@@ -181,51 +231,22 @@ export function ProSubscriptionModal({ open, onClose }: ProSubscriptionModalProp
                               <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                                 {plan.description}
                               </p>
+                              {savings > 0 && (
+                                <p className="mt-2 text-[11px] font-semibold" style={{ color: "var(--accent-text)" }}>
+                                  Save ~{savings}% vs monthly
+                                </p>
+                              )}
                             </div>
-                            {plan.featured && (
-                              <div className="flex h-7 items-center gap-1 rounded-full px-2" style={{ backgroundColor: "var(--accent-solid)" }}>
-                                <Sparkles size={11} strokeWidth={2} absoluteStrokeWidth style={{ color: "var(--accent-on-solid)" }} />
-                                <span className="text-[11px] font-bold" style={{ color: "var(--accent-on-solid)" }}>
-                                  Popular
-                                </span>
-                              </div>
-                            )}
                           </div>
-
-                          {isSelected && (
-                            <div className="border-t border-border-subtle pt-3 space-y-2">
-                              <p className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                                What you&rsquo;ll get:
-                              </p>
-                              <div className="space-y-1">
-                                {PRO_FEATURES.map((f) => (
-                                  <div key={f} className="flex items-center gap-2">
-                                    <Check size={13} strokeWidth={2} absoluteStrokeWidth style={{ color: "var(--accent-text)" }} />
-                                    <span className="text-[13px]" style={{ color: "var(--text-primary)" }}>
-                                      {f}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
 
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (isFree) {
-                                toast.info("You're already on the Free plan.");
-                                return;
-                              }
-                              setProcessing(true);
-                              startProCheckout(plan.stripePlan!).catch((err: any) => {
-                                setProcessing(false);
-                                toast.error(err?.message || "Checkout failed.");
-                              });
+                              handleSubscribe(plan);
                             }}
                             disabled={processing || isFree}
-                            className={`pressable flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-[13.5px] font-semibold disabled:opacity-50 ${
+                            className={`pressable flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-[13.5px] font-semibold disabled:opacity-50 mt-auto ${
                               processing || isFree
                                 ? "bg-surface border border-border-subtle text-tertiary"
                                 : plan.featured
@@ -248,6 +269,54 @@ export function ProSubscriptionModal({ open, onClose }: ProSubscriptionModalProp
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* Lifetime plan - full width below */}
+                  <div className="rounded-[22px] p-4 border border-border-subtle bg-surface-secondary" style={{ backgroundColor: "var(--bg-surface-secondary)" }}>
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                      <div className="flex items-center gap-4">
+                        <div
+                          className="flex h-12 w-12 items-center justify-center rounded-xl"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                        >
+                          <Crown size={20} strokeWidth={2} absoluteStrokeWidth />
+                        </div>
+                        <div>
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-[24px] font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
+                              $60
+                            </span>
+                            <span className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                              one-time
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[16px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                            Pro Lifetime
+                          </div>
+                          <p className="mt-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                            Pay once, keep Pro forever. No recurring charges.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleLifetimeSubscribe}
+                        disabled={processing}
+                        className="pressable shrink-0 flex items-center justify-center gap-1.5 rounded-full px-5 py-2.5 text-[13.5px] font-semibold disabled:opacity-50 bg-accent-solid text-accent-on-solid"
+                      >
+                        {processing ? (
+                          <>
+                            <span className="flex h-3.5 w-3.5 rounded-full animate-spin" style={{ border: "2px solid currentColor", borderRightColor: "transparent" }} />
+                            <span className="text-[12px]">Processing…</span>
+                          </>
+                        ) : (
+                          <>
+                            Get Lifetime Access
+                            <ArrowRight size={13} strokeWidth={2} absoluteStrokeWidth />
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Feature comparison */}
